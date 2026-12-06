@@ -1,74 +1,319 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Magic Piano</title>
-    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magic Piano — 8-Button Neural Concert Grand</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231c1d1b'/><rect x='7' y='8' width='4' height='16' rx='1' fill='%23f7f6f7'/><rect x='14' y='8' width='4' height='16' rx='1' fill='%23f7f6f7'/><rect x='21' y='8' width='4' height='16' rx='1' fill='%23f7f6f7'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Arimo:wght@400;500;700&family=STIX+Two+Text:wght@400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-    <div class="app-container">
-        <header>
-            <h1>Magic Piano</h1>
-            <p class="subtitle">Inspired by <a href="https://magenta.tensorflow.org/pianogenie" target="_blank">Piano Genie</a></p>
-        </header>
 
-        <main>
-            <!-- Current Note Display -->
-            <div class="note-display" id="note-display"></div>
-
-            <!-- 8 Genie Buttons -->
-            <section class="genie-section">
-                <div class="genie-buttons">
-                    <button class="genie-btn" data-btn="1"><span>1</span></button>
-                    <button class="genie-btn" data-btn="2"><span>2</span></button>
-                    <button class="genie-btn" data-btn="3"><span>3</span></button>
-                    <button class="genie-btn" data-btn="4"><span>4</span></button>
-                    <button class="genie-btn" data-btn="5"><span>5</span></button>
-                    <button class="genie-btn" data-btn="6"><span>6</span></button>
-                    <button class="genie-btn" data-btn="7"><span>7</span></button>
-                    <button class="genie-btn" data-btn="8"><span>8</span></button>
-                </div>
-                <p class="genie-hint">Press keys 1-8 to play. Lower = lower notes, higher = higher notes.</p>
-            </section>
-
-            <div class="status" id="status">Loading...</div>
-
-            <!-- Technical Description -->
-            <section class="tech-section">
-                <h3>How It Works</h3>
-                <div class="tech-content">
-                    <div class="tech-block">
-                        <h4>The Magic</h4>
-                        <p>8 buttons control an 88-key piano. You can't play wrong notes&mdash;only express direction. Press ascending buttons (1&rarr;3&rarr;5) and the melody rises. Press descending (7&rarr;4&rarr;2) and it falls. The AI fills in the musical details.</p>
-                    </div>
-                    <div class="tech-block">
-                        <h4>Contour Preservation</h4>
-                        <p>The key insight from <a href="https://magenta.tensorflow.org/pianogenie" target="_blank">Piano Genie</a>: your physical gestures should map to melodic shape. Button order is preserved as pitch order. This creates an intuitive body-to-music connection despite the radical simplification.</p>
-                    </div>
-                    <div class="tech-block">
-                        <h4>Under the Hood</h4>
-                        <p><strong>MelodyRNN</strong> predicts musically sensible notes. Each button maps to a pitch range, and the AI samples from that range weighted by the RNN's probability distribution. The result: you steer while the neural net handles the music theory.</p>
-                    </div>
-                </div>
-            </section>
-        </main>
+  <!-- ================= STAGE ================= -->
+  <section class="stage" aria-label="Magic Piano Instrument">
+    <div class="backdrop-wrap" aria-hidden="true">
+      <img
+        class="backdrop-img"
+        src="backdrop.jpg"
+        data-img="0"
+        width="1440"
+        height="658"
+        alt="A dark concert grand piano seen obliquely from the left in a dim performance hall, glossy black lid raised, warm gold-and-black strings and frame glowing under low theatrical light, fading softly into pale off-white at the bottom."
+      />
+      <div class="backdrop-fade"></div>
     </div>
 
-    <!-- Loading Overlay -->
-    <div id="init-overlay" class="overlay">
-        <div class="overlay-content">
-            <h2>Magic Piano</h2>
-            <p>8 buttons. Infinite melodies.</p>
-            <div class="loading">
-                <div class="spinner"></div>
-                <p>Loading neural network...</p>
-            </div>
+    <main class="panel">
+      <header class="panel-header">
+        <h1 class="panel-title">Magic Piano</h1>
+        <p class="panel-subtitle">
+          Eight buttons steer an 88-key grand piano in real time. Inspired by Piano Genie, trained from scratch on MAESTRO v3.0.0 and running locally in your browser.
+        </p>
+      </header>
+
+      <!-- Rising Note Visualizer -->
+      <div class="visualizer-wrap" role="img" aria-label="Subtle rising note visualization glowing from rose to sky blue">
+        <div class="visualizer-glow" aria-hidden="true"></div>
+        <canvas id="note-canvas"></canvas>
+      </div>
+
+      <!-- Full 88-Key Grand Piano Keyboard -->
+      <div class="keyboard-section">
+        <div class="keyboard" id="piano-keyboard" role="group" aria-label="88-key grand piano keyboard"></div>
+      </div>
+
+      <!-- 8 Tactile Buttons Directly Below -->
+      <div class="button-grid" id="button-grid" role="group" aria-label="Eight neural piano buttons">
+        <button type="button" class="magic-btn" data-btn="0" style="animation-delay: 650ms">
+          <span class="btn-num">1</span>
+          <span class="btn-key">A</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="1" style="animation-delay: 690ms">
+          <span class="btn-num">2</span>
+          <span class="btn-key">S</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="2" style="animation-delay: 730ms">
+          <span class="btn-num">3</span>
+          <span class="btn-key">D</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="3" style="animation-delay: 770ms">
+          <span class="btn-num">4</span>
+          <span class="btn-key">F</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="4" style="animation-delay: 810ms">
+          <span class="btn-num">5</span>
+          <span class="btn-key">J</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="5" style="animation-delay: 850ms">
+          <span class="btn-num">6</span>
+          <span class="btn-key">K</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="6" style="animation-delay: 890ms">
+          <span class="btn-num">7</span>
+          <span class="btn-key">L</span>
+        </button>
+        <button type="button" class="magic-btn" data-btn="7" style="animation-delay: 930ms">
+          <span class="btn-num">8</span>
+          <span class="btn-key">;</span>
+        </button>
+      </div>
+
+      <!-- Minimal Controls -->
+      <div class="controls-row">
+        <div class="ctrl-group">
+          <button type="button" class="ctrl-btn" id="sustain-toggle" aria-pressed="false">
+            <span class="ctrl-box" id="sustain-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </span>
+            <span>Sustain (Space)</span>
+          </button>
         </div>
-    </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/@magenta/music@1.23.1/dist/magentamusic.min.js"></script>
-    <script src="app.js"></script>
+        <div class="slider-group">
+          <label for="temp-slider">Temp</label>
+          <input type="range" id="temp-slider" class="temp-slider" min="0" max="1" step="0.05" value="0.25" aria-label="Temperature" />
+          <span class="temp-val" id="temp-val">0.25</span>
+        </div>
+
+        <div class="ctrl-group">
+          <button type="button" class="ctrl-btn muted-label" id="dynamics-toggle" aria-pressed="true">
+            <span class="ctrl-box checked" id="dynamics-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </span>
+            <span id="dynamics-label">Learned Dynamics</span>
+          </button>
+
+          <button type="button" class="ctrl-btn" id="reset-btn">
+            <span class="reset-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <polyline points="3 3 3 8 8 8" />
+              </svg>
+            </span>
+            <span>Reset (R)</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="key-legend" aria-hidden="true">
+        <div class="legend-caps">
+          <span class="legend-cap">A</span>
+          <span class="legend-cap">S</span>
+          <span class="legend-cap">D</span>
+          <span class="legend-cap">F</span>
+          <span class="legend-cap">J</span>
+          <span class="legend-cap">K</span>
+          <span class="legend-cap">L</span>
+          <span class="legend-cap">;</span>
+        </div>
+        <span>1 – 8</span>
+      </div>
+    </main>
+  </section>
+
+  <!-- ================= BELOW THE FOLD ================= -->
+  <div class="doc-column">
+
+    <!-- 1. Hear the 3-Bit Bottleneck -->
+    <section class="reveal" aria-labelledby="examples-heading">
+      <h2 class="section-heading" id="examples-heading">Hear the 3-Bit Bottleneck</h2>
+      <p class="body-copy">
+        Six held-out MAESTRO v3.0.0 excerpts encoded down to 3 bits per note and decoded back to 88 keys. Compare the original performance against its 8-button reconstruction.
+      </p>
+
+      <div class="examples-list" id="examples-list">
+        <div class="example-row" data-excerpt="0">
+          <div class="example-meta">
+            <div class="example-title">Chopin — Berceuse Op. 57</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="example-row" data-excerpt="1">
+          <div class="example-meta">
+            <div class="example-title">Liszt — Funérailles</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="example-row" data-excerpt="2">
+          <div class="example-meta">
+            <div class="example-title">Bach — Prelude and Fugue in B Major BWV 868</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="example-row" data-excerpt="3">
+          <div class="example-meta">
+            <div class="example-title">Beethoven — Eroica Variations Op. 35</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="example-row" data-excerpt="4">
+          <div class="example-meta">
+            <div class="example-title">Rachmaninoff — Corelli Variations Op. 42</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="example-row" data-excerpt="5">
+          <div class="example-meta">
+            <div class="example-title">Mozart — Sonata in C Major K.279</div>
+            <div class="example-tag">MAESTRO v3.0.0</div>
+          </div>
+          <div class="example-actions">
+            <button type="button" class="play-pill" data-mode="orig">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>Original</span>
+            </button>
+            <button type="button" class="play-pill" data-mode="decode">
+              <svg class="play-tri" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20" /></svg>
+              <span>8-Button Decode</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. How It Works -->
+    <section class="how-section reveal" aria-labelledby="how-heading">
+      <h2 class="section-heading how-heading" id="how-heading">How It Works</h2>
+      <p class="body-copy">
+        At the core of Magic Piano is a discrete-bottleneck autoencoder that compresses an 88-key piano performance into 8 ordered buttons and decodes it back to 88 keys in real time. Counterfactual CDF ordering keeps the eight buttons monotonic in pitch, while a detached velocity head predicts expressive dynamics independently.
+      </p>
+      <p class="body-copy">
+        Trained from scratch on MAESTRO v3.0.0, the decoder runs entirely in the browser with no server calls.
+      </p>
+
+      <div class="metrics-line" aria-label="Model performance metrics">
+        <span><strong>2.63</strong> test perplexity</span>
+        <span><strong>67.2%</strong> top-1 accuracy</span>
+        <span><strong>0.00%</strong> mid-register sweep inversions</span>
+        <span><strong>1.3 ms</strong> per keypress in pure JS</span>
+      </div>
+
+      <!-- Bottleneck Diagram -->
+      <div class="diagram-card" id="bottleneck-diagram" role="img" aria-label="Discrete bottleneck diagram showing 88 keys compressing into 8 ordered buttons and expanding back to 88 keys">
+        <svg class="diagram-svg" viewBox="0 0 520 260" fill="none">
+          <!-- Top row connectors -->
+          <line x1="78" y1="68" x2="146" y2="68" stroke="#888888" stroke-width="1.2" />
+          <line x1="174" y1="68" x2="246" y2="68" stroke="#888888" stroke-width="1.2" />
+          <line x1="274" y1="68" x2="346" y2="68" stroke="#888888" stroke-width="1.2" />
+          <line x1="374" y1="68" x2="442" y2="68" stroke="#888888" stroke-width="1.2" />
+
+          <!-- Top row outer faded nodes -->
+          <rect x="50" y="58" width="20" height="20" rx="4" fill="#0d0d0d" fill-opacity="0.15" stroke="#bbbbbb" stroke-width="1.2" />
+          <rect x="450" y="58" width="20" height="20" rx="4" fill="#0d0d0d" fill-opacity="0.15" stroke="#bbbbbb" stroke-width="1.2" />
+
+          <!-- Top row middle solid bottleneck nodes -->
+          <rect x="150" y="58" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect x="250" y="58" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect x="350" y="58" width="20" height="20" rx="4" fill="#0d0d0d" />
+
+          <!-- Dotted stems dropping from the 3 solid bottleneck nodes -->
+          <line class="diag-stem" x1="160" y1="86" x2="160" y2="154" stroke="#777777" stroke-width="1.4" />
+          <line class="diag-stem" x1="260" y1="86" x2="260" y2="154" stroke="#777777" stroke-width="1.4" />
+          <line class="diag-stem" x1="360" y1="86" x2="360" y2="154" stroke="#777777" stroke-width="1.4" />
+
+          <!-- Bottom row: 5 solid decoded nodes -->
+          <rect class="diag-bottom-node" style="transition-delay: 500ms" x="50" y="176" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect class="diag-bottom-node" style="transition-delay: 560ms" x="150" y="176" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect class="diag-bottom-node" style="transition-delay: 620ms" x="250" y="176" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect class="diag-bottom-node" style="transition-delay: 680ms" x="350" y="176" width="20" height="20" rx="4" fill="#0d0d0d" />
+          <rect class="diag-bottom-node" style="transition-delay: 740ms" x="450" y="176" width="20" height="20" rx="4" fill="#0d0d0d" />
+
+          <!-- Minimal labels -->
+          <text x="260" y="34" text-anchor="middle" fill="#929292" font-family="Arimo, sans-serif" font-size="11">8-Button Bottleneck</text>
+          <text x="260" y="226" text-anchor="middle" fill="#929292" font-family="Arimo, sans-serif" font-size="11">88-Key Grand Piano</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="site-footer reveal">
+      <div>Inspired by Piano Genie (Donahue, Simon, &amp; Dieleman, IUI 2019) · Salamander Grand Piano samples</div>
+      <a href="../index.html">← Back to Projects</a>
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>

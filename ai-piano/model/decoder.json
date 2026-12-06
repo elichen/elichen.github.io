@@ -1,0 +1,202 @@
+{
+  "format": "piano-genie-lstm-f32-v1",
+  "run_name": "F_iqae_cdf_h384",
+  "quantizer": "iqae",
+  "hidden_dim": 384,
+  "pitch_emb_dim": 32,
+  "timing_emb_dim": 16,
+  "input_dim": 49,
+  "has_velocity_head": true,
+  "vel_metrics": {
+    "val_nll": 2.7180989748371274,
+    "val_mae": 11.845609201908209
+  },
+  "timing": {
+    "midi_min": 21,
+    "midi_max": 108,
+    "num_pitches": 88,
+    "bos_pitch": 88,
+    "num_buttons": 8,
+    "button_scalars": [
+      -1.0,
+      -0.7142857313156128,
+      -0.4285714328289032,
+      -0.1428571492433548,
+      0.1428571492433548,
+      0.4285714328289032,
+      0.7142857313156128,
+      1.0
+    ],
+    "chord_window_sec": 0.02,
+    "num_dt_buckets": 32,
+    "dt_min_sec": 0.02,
+    "dt_max_sec": 2.0,
+    "dt_edges": [
+      0.02,
+      0.0234420459506696,
+      0.027476475917665263,
+      0.03220524055121879,
+      0.03774783644270196,
+      0.04424432582140899,
+      0.051858875948093346,
+      0.060783907646263964,
+      0.07124495780524885,
+      0.08350637873120802,
+      0.09787801836954989,
+      0.11472305020897358,
+      0.13446715072998675,
+      0.15760925631339825,
+      0.18473417143747725,
+      0.21652734677481095,
+      0.25379220063358443,
+      0.2974704214587022,
+      0.3486657644399977,
+      0.40867194357138836,
+      0.47900532399749723,
+      0.5614432407882355,
+      0.6580689124625336,
+      0.7713240842326945,
+      0.9040707312720487,
+      1.0596633812567415,
+      1.2420338837831235,
+      1.4557907687966303,
+      1.7063357048345613,
+      2.0
+    ],
+    "timing_vocab": 64,
+    "num_vel_bins": 32
+  },
+  "tensors": {
+    "prev_pitch_emb": {
+      "shape": [
+        89,
+        32
+      ],
+      "offset": 0,
+      "length": 2848,
+      "dtype": "float32"
+    },
+    "timing_emb": {
+      "shape": [
+        64,
+        16
+      ],
+      "offset": 11392,
+      "length": 1024,
+      "dtype": "float32"
+    },
+    "lstm1_w_ih": {
+      "shape": [
+        1536,
+        49
+      ],
+      "offset": 15488,
+      "length": 75264,
+      "dtype": "float32"
+    },
+    "lstm1_w_hh": {
+      "shape": [
+        1536,
+        384
+      ],
+      "offset": 316544,
+      "length": 589824,
+      "dtype": "float32"
+    },
+    "lstm1_b": {
+      "shape": [
+        1536
+      ],
+      "offset": 2675840,
+      "length": 1536,
+      "dtype": "float32"
+    },
+    "lstm2_w_ih": {
+      "shape": [
+        1536,
+        384
+      ],
+      "offset": 2681984,
+      "length": 589824,
+      "dtype": "float32"
+    },
+    "lstm2_w_hh": {
+      "shape": [
+        1536,
+        384
+      ],
+      "offset": 5041280,
+      "length": 589824,
+      "dtype": "float32"
+    },
+    "lstm2_b": {
+      "shape": [
+        1536
+      ],
+      "offset": 7400576,
+      "length": 1536,
+      "dtype": "float32"
+    },
+    "head_w": {
+      "shape": [
+        88,
+        384
+      ],
+      "offset": 7406720,
+      "length": 33792,
+      "dtype": "float32"
+    },
+    "head_b": {
+      "shape": [
+        88
+      ],
+      "offset": 7541888,
+      "length": 88,
+      "dtype": "float32"
+    },
+    "vel_pitch_emb": {
+      "shape": [
+        88,
+        16
+      ],
+      "offset": 7542240,
+      "length": 1408,
+      "dtype": "float32"
+    },
+    "vel_fc1_w": {
+      "shape": [
+        64,
+        400
+      ],
+      "offset": 7547872,
+      "length": 25600,
+      "dtype": "float32"
+    },
+    "vel_fc1_b": {
+      "shape": [
+        64
+      ],
+      "offset": 7650272,
+      "length": 64,
+      "dtype": "float32"
+    },
+    "vel_fc2_w": {
+      "shape": [
+        32,
+        64
+      ],
+      "offset": 7650528,
+      "length": 2048,
+      "dtype": "float32"
+    },
+    "vel_fc2_b": {
+      "shape": [
+        32
+      ],
+      "offset": 7658720,
+      "length": 32,
+      "dtype": "float32"
+    }
+  },
+  "bin_bytes": 7658848
+}

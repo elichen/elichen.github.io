@@ -474,3 +474,23 @@ node rubiks-hand/tools/eval.mjs --parity --reorient 40 --twist 40   # parity + s
 node rubiks-hand/tools/eval.mjs --solve 20 --scramble 5             # end-to-end multi-move WASM solves
 node rubiks-hand/tools/chrome_test.mjs                              # headless Metal Chrome render & solve test
 ```
+
+## Magic Piano (`/ai-piano/`)
+
+Piano Genie–style discrete-bottleneck autoencoder (Donahue, Simon, & Dieleman, IUI 2019, arXiv:1810.05246) trained from scratch on **MAESTRO v3.0.0** (962 train / 137 val / 177 sealed test performances, 7.04M notes) on Colab T4, running purely client-side in zero-dependency JS (`decoder.js`) with a polyphonic Salamander Grand Piano Web Audio engine (`audio.js`) and minimalist 88-key frosted-glass instrument UI (`index.html`, `styles.css`, `app.js`).
+
+- **Architecture & Training (`training/{common,data,model,eval_suite,train,export}.py`):**
+  - Training-only 2-layer BiLSTM encoder (`hidden=192`/dir) → **1D IQAE** 8-button straight-through bottleneck (`[-1, 1]` scalar preserving reconstruction gradient into the encoder, range penalty `max(|z| - 1, 0)^2`, button-scale contour hinge `relu(0.5 - sign(dp)*(u_t - u_{t-1}))^2` excluding within-chord pairs and fading across `0.5–1.0s` rests, plus a `0.1` same-pitch repeat penalty).
+  - **Counterfactual CDF ordering loss:** clones exact detached pre-keypress `(h1, c1, h2, c2)` states via segmented cuDNN scans, evaluates all 8 buttons in parallel, and penalizes first-order stochastic dominance inversions `sum_k relu(F_{b+1}(k) - F_b(k))` plus a gentle mid-register separation floor.
+  - **Causal timing & chords (`common.py` mirrored bit-for-bit in `decoder.js`):** measured onset order (no ascending sort window; exact ties shuffled per crop in train, fixed seed in val/test), anchored 20 ms near-onset chord-continuation flag + 32 log-spaced `Δt` buckets (`timing_vocab=64`), legal full-crop transposition within MIDI `21..108`, and `0.95–1.05×` tempo jitter.
+  - **Exported browser model (`model/decoder.{json,bin}`, 7.3 MiB fp32):** causal `LSTM(384) → LSTM(384) → Linear(88)` + detached `VelocityHead` `p(vel_bin | h2_t, emitted_pitch_t)` (val MAE `11.85` MIDI units). Also ships `model/examples.json` (6 held-out validation excerpts for live Original-vs-8-Button A/B playback) and `model/golden_traces.json`.
+- **Measured Results (MAESTRO v3.0.0, `T = 0.25`):**
+  - 2×2 controlled ablation (`LSTM-192`, 137 val pieces): IQAE beat Tanh-FSQ (`1.731` vs `1.850` bits/note; `H_btn 2.997` vs `2.984`); counterfactual CDF dropped mid-register sweep wrong-direction rate from `0.07% → 0.00%` and cut 4-button motif edit distance (`1.01 → 0.92`) with zero perplexity penalty (`3.32`).
+  - Scale-up (`L=256`, 14k steps, IQAE + CDF): `LSTM-256` reached val NLL `1.574` bits (`ppl 2.98`, top-1 `62.7%`); shipped `LSTM-384` reached val NLL `1.513` bits (`ppl 2.85`, top-1 `64.2%`, top-5 `95.7%`).
+  - **Sealed test split (177 unseen pieces, `model/sealed_test_eval.json`):** NLL **`1.395` bits/note (`ppl 2.63`)**, top-1 **`67.2%`**, top-5 **`96.2%`**, encoder reversals `0.05%`, button entropy `2.997 / 3.000` bits, Tier-2 counterfactual adjacent inversions `0.00%` (`1W = 0.0000 st`), Tier-3 mid-register sweeps `0.00%` wrong / `99.1%` strict, adjacent trills `95.2%`, 3-button chords (all 6 arrival orders `≤ 20 ms`) `0.00%` duplicates.
+  - **Export parity & latency:** `max_logits_err = 3.815e-6`, `max_state_err = 1.192e-6`, `max_vel_err = 1.763e-5` across 182 golden steps (`0` mismatches); Node p50 `1.14 ms` / p99 `1.25 ms`; headless Chrome p50 `1.2 ms` / p99 `1.3 ms`.
+
+```bash
+node ai-piano/tools/parity.mjs ai-piano/model      # Python<->JS parity + Node latency gate
+node ai-piano/tools/chrome_test.mjs                # Headless Chrome runtime, audio & contour check
+```

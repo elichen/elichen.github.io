@@ -1,492 +1,488 @@
-// Magic Piano - Genie Mode
-// 8 buttons control 88 keys with contour preservation
-// Inspired by Piano Genie: https://magenta.tensorflow.org/pianogenie
+// Magic Piano — Real-time pure-JS Piano Genie decoder (LSTM-384 + VelocityHead)
+// wired 1:1 into the minimalist instrument interface.
 
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+import { PianoGenieDecoder } from "./decoder.js";
+import { ConcertPianoAudio } from "./audio.js";
 
-// Keyboard mapping: keys 1-8 map to genie buttons
-const KEY_TO_BUTTON = {
-    'Digit1': 1, 'Digit2': 2, 'Digit3': 3, 'Digit4': 4,
-    'Digit5': 5, 'Digit6': 6, 'Digit7': 7, 'Digit8': 8,
-    'Numpad1': 1, 'Numpad2': 2, 'Numpad3': 3, 'Numpad4': 4,
-    'Numpad5': 5, 'Numpad6': 6, 'Numpad7': 7, 'Numpad8': 8
+const keyboardEl = document.getElementById("piano-keyboard");
+const canvas = document.getElementById("note-canvas");
+const ctx2d = canvas.getContext("2d");
+const sustainBtn = document.getElementById("sustain-toggle");
+const sustainBox = document.getElementById("sustain-box");
+const tempSlider = document.getElementById("temp-slider");
+const tempVal = document.getElementById("temp-val");
+const dynBtn = document.getElementById("dynamics-toggle");
+const dynBox = document.getElementById("dynamics-box");
+const resetBtn = document.getElementById("reset-btn");
+const examplesListEl = document.getElementById("examples-list");
+
+const BLACK_SEMITONES = new Set([1, 3, 6, 8, 10]); // C#, D#, F#, G#, A#
+const keyElements = new Map();
+const whiteMidiList = [];
+
+/* ================= 1. BUILD 88-KEY GRAND PIANO (MIDI 21..108, A0..C8) ================= */
+for (let midi = 21; midi <= 108; midi++) {
+  if (!BLACK_SEMITONES.has(midi % 12)) {
+    whiteMidiList.push(midi);
+    const key = document.createElement("div");
+    key.className = "key-white";
+    key.dataset.midi = String(midi);
+    key.setAttribute("role", "button");
+    key.setAttribute("aria-label", "Piano key " + midi);
+    keyboardEl.appendChild(key);
+    keyElements.set(midi, key);
+  }
+}
+
+const totalWhites = whiteMidiList.length; // 52
+for (let midi = 21; midi <= 108; midi++) {
+  if (BLACK_SEMITONES.has(midi % 12)) {
+    const prevWhiteIndex = whiteMidiList.indexOf(midi - 1);
+    const leftPct = ((prevWhiteIndex + 0.68) / totalWhites) * 100;
+    const widthPct = (0.62 / totalWhites) * 100;
+
+    const key = document.createElement("div");
+    key.className = "key-black";
+    key.dataset.midi = String(midi);
+    key.style.left = leftPct + "%";
+    key.style.width = widthPct + "%";
+    key.setAttribute("role", "button");
+    key.setAttribute("aria-label", "Piano key " + midi);
+    keyboardEl.appendChild(key);
+    keyElements.set(midi, key);
+  }
+}
+
+/* ================= 2. RISING NOTE VISUALIZER (2D CANVAS) ================= */
+const particles = [];
+const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function resizeCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+resizeCanvas();
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(resizeCanvas).observe(canvas);
+} else {
+  window.addEventListener("resize", resizeCanvas);
+}
+
+function spawnVisualNote(midi, velNorm) {
+  const rect = canvas.getBoundingClientRect();
+  const norm = Math.max(0, Math.min(1, (midi - 21) / 87));
+  const x = norm * rect.width;
+  // Blend rose (#d58599) on left to sky (#89badb) on right
+  const r = Math.round(213 + (137 - 213) * norm);
+  const g = Math.round(133 + (186 - 133) * norm);
+  const b = Math.round(153 + (219 - 153) * norm);
+  const v = Math.max(0.2, Math.min(1, velNorm));
+
+  particles.push({
+    x,
+    y: rect.height - 6,
+    w: 7 + v * 7,
+    h: 10 + v * 14,
+    vy: 0.7 + v * 0.85,
+    alpha: 0.85,
+    color: `rgb(${r}, ${g}, ${b})`,
+  });
+}
+
+function drawVisualizer() {
+  const rect = canvas.getBoundingClientRect();
+  ctx2d.clearRect(0, 0, rect.width, rect.height);
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    if (!prefersReduced) {
+      p.y -= p.vy;
+      p.alpha -= 0.014;
+    } else {
+      p.alpha -= 0.04;
+    }
+
+    if (p.alpha <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+
+    ctx2d.save();
+    ctx2d.globalAlpha = p.alpha;
+    ctx2d.fillStyle = p.color;
+    ctx2d.beginPath();
+    ctx2d.roundRect(p.x - p.w / 2, p.y - p.h / 2, p.w, p.h, 4);
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  requestAnimationFrame(drawVisualizer);
+}
+requestAnimationFrame(drawVisualizer);
+
+/* ================= 3. REAL DECODER + SALAMANDER CONCERT GRAND ================= */
+const audio = new ConcertPianoAudio();
+let decoder = null;
+let realExamples = [];
+
+const state = {
+  sustain: false,
+  temperature: 0.25,
+  learnedDynamics: true,
 };
 
-// MelodyRNN encoding constants
-const MIN_PITCH = 48;  // C3
-const MAX_PITCH = 84;  // C6
-const PITCH_RANGE = MAX_PITCH - MIN_PITCH;  // 36 semitones (3 octaves)
-const FIRST_PITCH_INDEX = 2;  // Indices 0,1 are NO_EVENT and NOTE_OFF
+// Track active key highlights per MIDI pitch (supports overlapping polyphonic retriggers)
+const midiActiveCounts = new Map();
+const heldKeyboardVoices = new Map(); // KeyboardEvent.code -> { voiceId, btnIndex, midi }
+const heldPointerVoices = new Map();  // pointerId -> { voiceId, btnIndex, midi }
+const btnActiveCounts = new Int32Array(8);
 
-// State
-let melodyRNN = null;
-let player = null;
-const temperature = 0.95;  // Balanced creativity
-let isGenerating = false;
-
-// Genie state - track last button and note for contour preservation
-let lastButton = null;
-let lastPitch = null;
-
-// Chord support - buffer buttons pressed within a short window
-let chordBuffer = [];
-let chordTimeout = null;
-const CHORD_WINDOW_MS = 50;
-
-// Melody state
-let currentSequence = null;
-const STEPS_PER_QUARTER = 4;
-const QUARTERS_PER_TAP = 0.5;
-const MAX_CONTEXT = 20;
-
-// ==================== INIT ====================
-
-async function initModel() {
-    const status = document.getElementById('status');
-    const overlay = document.getElementById('init-overlay');
-
-    try {
-        melodyRNN = new mm.MusicRNN(
-            'https://storage.googleapis.com/magentadata/js/checkpoints/music_rnn/melody_rnn'
-        );
-        await melodyRNN.initialize();
-
-        player = new mm.SoundFontPlayer(
-            'https://storage.googleapis.com/magentadata/js/soundfonts/sgm_plus'
-        );
-
-        status.textContent = 'Press 1-8 to play';
-        overlay.classList.add('hidden');
-
-        console.log('MelodyRNN initialized');
-    } catch (err) {
-        console.error('Failed to load model:', err);
-        status.textContent = 'Failed to load. Try refreshing.';
-    }
+function setKeyLit(midi, delta) {
+  const el = keyElements.get(midi);
+  if (!el) return;
+  const next = Math.max(0, (midiActiveCounts.get(midi) || 0) + delta);
+  midiActiveCounts.set(midi, next);
+  el.classList.toggle("active", next > 0);
 }
 
-// ==================== SEQUENCE HELPERS ====================
-
-function createEmptySequence() {
-    return {
-        notes: [],
-        totalQuantizedSteps: 0,
-        quantizationInfo: { stepsPerQuarter: STEPS_PER_QUARTER }
-    };
+function setBtnPressed(btnIndex, delta) {
+  if (btnIndex < 0 || btnIndex > 7) return;
+  btnActiveCounts[btnIndex] = Math.max(0, btnActiveCounts[btnIndex] + delta);
+  const el = document.querySelector(`.magic-btn[data-btn="${btnIndex}"]`);
+  if (el) el.classList.toggle("pressed", btnActiveCounts[btnIndex] > 0);
 }
 
-function midiToNoteName(midi) {
-    const note = NOTE_NAMES[midi % 12];
-    const octave = Math.floor(midi / 12) - 1;
-    return note + octave;
+function triggerButtonDown(btnIndex, timeMs = performance.now(), externalVel = null) {
+  if (!decoder) return null;
+  stopExcerpt();
+
+  const res = decoder.step(btnIndex, timeMs / 1000.0, { temperature: state.temperature });
+  const velMidi =
+    externalVel !== null
+      ? externalVel
+      : state.learnedDynamics && decoder.hasVelocityHead
+        ? Math.round(res.velocity)
+        : 86;
+
+  const voiceId = audio.noteOn(res.midi, velMidi);
+  setKeyLit(res.midi, +1);
+  setBtnPressed(btnIndex, +1);
+  spawnVisualNote(res.midi, velMidi / 127);
+
+  return { voiceId, btnIndex, midi: res.midi, velocity: velMidi };
 }
 
-function indexToMidi(index) {
-    return index - FIRST_PITCH_INDEX + MIN_PITCH;
+function triggerButtonUp(held) {
+  if (!held) return;
+  setBtnPressed(held.btnIndex, -1);
+  setKeyLit(held.midi, -1);
+  audio.noteOff(held.voiceId);
 }
 
-function midiToIndex(midi) {
-    return midi - MIN_PITCH + FIRST_PITCH_INDEX;
+/* ================= 4. CONTROLS & INPUT BINDINGS ================= */
+function setSustain(val) {
+  state.sustain = Boolean(val);
+  sustainBtn.setAttribute("aria-pressed", String(state.sustain));
+  sustainBox.classList.toggle("checked", state.sustain);
+  audio.setSustain(state.sustain);
 }
 
-// ==================== CONTOUR-PRESERVING NOTE GENERATION ====================
-
-// Map button (1-8) to a target pitch range
-// Button 1 = lowest range, Button 8 = highest range
-function getButtonPitchRange(button) {
-    // Divide pitch range into 8 overlapping regions
-    const regionSize = PITCH_RANGE / 4;  // ~9 semitones per region
-    const center = MIN_PITCH + ((button - 1) / 7) * PITCH_RANGE;
-
-    return {
-        min: Math.max(MIN_PITCH, Math.floor(center - regionSize / 2)),
-        max: Math.min(MAX_PITCH, Math.ceil(center + regionSize / 2)),
-        center: Math.round(center)
-    };
-}
-
-// Apply contour constraint: if ascending buttons, note must not descend (and vice versa)
-function applyContourConstraint(button, pitchRange) {
-    if (lastButton === null || lastPitch === null) {
-        return pitchRange;  // No constraint on first note
-    }
-
-    const constrained = { ...pitchRange };
-
-    if (button > lastButton) {
-        // Ascending button press - note should be >= lastPitch
-        constrained.min = Math.max(constrained.min, lastPitch);
-    } else if (button < lastButton) {
-        // Descending button press - note should be <= lastPitch
-        constrained.max = Math.min(constrained.max, lastPitch);
-    }
-    // If same button, allow some variation around lastPitch
-
-    // Ensure valid range
-    if (constrained.min > constrained.max) {
-        // Constraint impossible - use boundary
-        if (button > lastButton) {
-            constrained.min = constrained.max = Math.min(MAX_PITCH, lastPitch + 1);
-        } else {
-            constrained.min = constrained.max = Math.max(MIN_PITCH, lastPitch - 1);
-        }
-    }
-
-    return constrained;
-}
-
-async function generateGenieNote(button) {
-    if (isGenerating || !melodyRNN) return null;
-
-    isGenerating = true;
-    const status = document.getElementById('status');
-
-    try {
-        // Get target range for this button
-        let pitchRange = getButtonPitchRange(button);
-
-        // Apply contour constraint
-        pitchRange = applyContourConstraint(button, pitchRange);
-
-        console.log(`Button ${button}: range [${pitchRange.min}-${pitchRange.max}], last: ${lastPitch}`);
-
-        // Initialize sequence if needed
-        if (!currentSequence || currentSequence.notes.length === 0) {
-            currentSequence = createEmptySequence();
-            const startPitch = pitchRange.center;
-            addNoteToSequence(startPitch);
-            lastButton = button;
-            lastPitch = startPitch;
-            isGenerating = false;
-            return startPitch;
-        }
-
-        status.textContent = 'AI thinking...';
-
-        // Get probability distribution from RNN
-        const result = await melodyRNN.continueSequenceAndReturnProbabilities(
-            currentSequence,
-            1,
-            temperature
-        );
-
-        const probs = result.probs[0];
-
-        // Build candidates within the constrained pitch range
-        const candidates = [];
-        for (let midi = pitchRange.min; midi <= pitchRange.max; midi++) {
-            const idx = midiToIndex(midi);
-            if (idx >= FIRST_PITCH_INDEX && idx < probs.length) {
-                // Weight by distance from button's center pitch
-                const distFromCenter = Math.abs(midi - pitchRange.center);
-                const centerWeight = Math.exp(-distFromCenter * distFromCenter / 50);
-                candidates.push({
-                    midi,
-                    prob: probs[idx] * centerWeight
-                });
-            }
-        }
-
-        // Sample from candidates
-        let selectedMidi;
-        if (candidates.length === 0) {
-            // Fallback if no candidates
-            selectedMidi = pitchRange.center;
-        } else {
-            const totalProb = candidates.reduce((sum, c) => sum + c.prob, 0);
-            if (totalProb === 0) {
-                selectedMidi = candidates[Math.floor(candidates.length / 2)].midi;
-            } else {
-                let r = Math.random() * totalProb;
-                for (const c of candidates) {
-                    r -= c.prob;
-                    if (r <= 0) {
-                        selectedMidi = c.midi;
-                        break;
-                    }
-                }
-                if (selectedMidi === undefined) {
-                    selectedMidi = candidates[candidates.length - 1].midi;
-                }
-            }
-        }
-
-        addNoteToSequence(selectedMidi);
-        lastButton = button;
-        lastPitch = selectedMidi;
-
-        status.textContent = 'Ready! Press 1-8 to play';
-        isGenerating = false;
-        return selectedMidi;
-
-    } catch (err) {
-        console.error('Generation error:', err);
-        status.textContent = 'Ready! Press 1-8 to play';
-        isGenerating = false;
-        return null;
-    }
-}
-
-// Generate multiple notes for a chord
-async function generateGenieChord(buttons) {
-    if (isGenerating || !melodyRNN) return [];
-
-    isGenerating = true;
-    const status = document.getElementById('status');
-    const generatedNotes = [];
-
-    try {
-        // Sort buttons to process in order (for consistent contour)
-        buttons.sort((a, b) => a - b);
-
-        // Initialize sequence if needed
-        if (!currentSequence || currentSequence.notes.length === 0) {
-            currentSequence = createEmptySequence();
-            // Generate each note in the chord
-            for (const button of buttons) {
-                const pitchRange = getButtonPitchRange(button);
-                const pitch = pitchRange.center;
-                generatedNotes.push(pitch);
-                addNoteToSequence(pitch);
-            }
-            // Track the highest button/pitch for next contour
-            lastButton = buttons[buttons.length - 1];
-            lastPitch = Math.max(...generatedNotes);
-            isGenerating = false;
-            return generatedNotes;
-        }
-
-        status.textContent = 'AI thinking...';
-
-        // Get probability distribution from RNN (single call)
-        const result = await melodyRNN.continueSequenceAndReturnProbabilities(
-            currentSequence,
-            1,
-            temperature
-        );
-        const probs = result.probs[0];
-
-        // Generate a note for each button
-        let currentLastButton = lastButton;
-        let currentLastPitch = lastPitch;
-
-        for (const button of buttons) {
-            // Get target range for this button
-            let pitchRange = getButtonPitchRange(button);
-
-            // Apply contour constraint based on current state
-            if (currentLastButton !== null && currentLastPitch !== null) {
-                const constrained = { ...pitchRange };
-                if (button > currentLastButton) {
-                    constrained.min = Math.max(constrained.min, currentLastPitch);
-                } else if (button < currentLastButton) {
-                    constrained.max = Math.min(constrained.max, currentLastPitch);
-                }
-                if (constrained.min > constrained.max) {
-                    if (button > currentLastButton) {
-                        constrained.min = constrained.max = Math.min(MAX_PITCH, currentLastPitch + 1);
-                    } else {
-                        constrained.min = constrained.max = Math.max(MIN_PITCH, currentLastPitch - 1);
-                    }
-                }
-                pitchRange = constrained;
-            }
-
-            // Build candidates
-            const candidates = [];
-            for (let midi = pitchRange.min; midi <= pitchRange.max; midi++) {
-                const idx = midiToIndex(midi);
-                if (idx >= FIRST_PITCH_INDEX && idx < probs.length) {
-                    const distFromCenter = Math.abs(midi - pitchRange.center);
-                    const centerWeight = Math.exp(-distFromCenter * distFromCenter / 50);
-                    candidates.push({ midi, prob: probs[idx] * centerWeight });
-                }
-            }
-
-            // Sample
-            let selectedMidi;
-            if (candidates.length === 0) {
-                selectedMidi = pitchRange.center;
-            } else {
-                const totalProb = candidates.reduce((sum, c) => sum + c.prob, 0);
-                if (totalProb === 0) {
-                    selectedMidi = candidates[Math.floor(candidates.length / 2)].midi;
-                } else {
-                    let r = Math.random() * totalProb;
-                    for (const c of candidates) {
-                        r -= c.prob;
-                        if (r <= 0) {
-                            selectedMidi = c.midi;
-                            break;
-                        }
-                    }
-                    if (selectedMidi === undefined) {
-                        selectedMidi = candidates[candidates.length - 1].midi;
-                    }
-                }
-            }
-
-            generatedNotes.push(selectedMidi);
-            addNoteToSequence(selectedMidi);
-            currentLastButton = button;
-            currentLastPitch = selectedMidi;
-        }
-
-        // Update state with the highest note in chord for next contour
-        lastButton = buttons[buttons.length - 1];
-        lastPitch = Math.max(...generatedNotes);
-
-        status.textContent = 'Ready! Press 1-8 to play';
-        isGenerating = false;
-        return generatedNotes;
-
-    } catch (err) {
-        console.error('Chord generation error:', err);
-        status.textContent = 'Ready! Press 1-8 to play';
-        isGenerating = false;
-        return [];
-    }
-}
-
-function addNoteToSequence(pitch) {
-    const stepsPerNote = STEPS_PER_QUARTER * QUARTERS_PER_TAP;
-
-    currentSequence.notes.push({
-        pitch: pitch,
-        quantizedStartStep: currentSequence.totalQuantizedSteps,
-        quantizedEndStep: currentSequence.totalQuantizedSteps + stepsPerNote
-    });
-
-    currentSequence.totalQuantizedSteps += stepsPerNote;
-
-    // Trim old notes
-    if (currentSequence.notes.length > MAX_CONTEXT) {
-        const removeCount = currentSequence.notes.length - MAX_CONTEXT;
-        currentSequence.notes.splice(0, removeCount);
-
-        let step = 0;
-        for (const note of currentSequence.notes) {
-            note.quantizedStartStep = step;
-            note.quantizedEndStep = step + stepsPerNote;
-            step += stepsPerNote;
-        }
-        currentSequence.totalQuantizedSteps = step;
-    }
-}
-
-// ==================== AUDIO ====================
-
-async function playNotes(midiNotes) {
-    if (!player) return;
-
-    if (!Array.isArray(midiNotes)) {
-        midiNotes = [midiNotes];
-    }
-
-    const noteSeq = {
-        notes: midiNotes.map(midi => ({ pitch: midi, startTime: 0, endTime: 0.4 })),
-        totalTime: 0.4
-    };
-
-    try {
-        if (player.isPlaying()) {
-            player.stop();
-        }
-        await player.loadSamples(noteSeq);
-        player.start(noteSeq);
-    } catch (err) {
-        console.error('Playback error:', err);
-    }
-}
-
-// ==================== HANDLERS ====================
-
-function handleGenieButton(button) {
-    console.log('Genie button:', button);
-    animateButton(button);
-
-    // Add to chord buffer (avoid duplicates)
-    if (!chordBuffer.includes(button)) {
-        chordBuffer.push(button);
-    }
-
-    // Reset the chord window timer
-    if (chordTimeout) {
-        clearTimeout(chordTimeout);
-    }
-
-    // After CHORD_WINDOW_MS of no new buttons, process the chord
-    chordTimeout = setTimeout(() => {
-        processChordBuffer();
-    }, CHORD_WINDOW_MS);
-}
-
-async function processChordBuffer() {
-    if (chordBuffer.length === 0) return;
-
-    const buttons = [...chordBuffer];
-    chordBuffer = [];
-    chordTimeout = null;
-
-    console.log('Processing buttons:', buttons);
-
-    let notes;
-    if (buttons.length === 1) {
-        const midi = await generateGenieNote(buttons[0]);
-        notes = midi !== null ? [midi] : [];
-    } else {
-        notes = await generateGenieChord(buttons);
-    }
-
-    if (notes.length > 0) {
-        playNotes(notes);
-        const noteNames = notes.map(midiToNoteName);
-        showNote(noteNames.join(' '));
-    }
-}
-
-// ==================== UI ====================
-
-function showNote(noteName) {
-    const display = document.getElementById('note-display');
-    display.innerHTML = `<span class="current-note">${noteName}</span>`;
-}
-
-function animateButton(button) {
-    const btn = document.querySelector(`.genie-btn[data-btn="${button}"]`);
-    if (btn) {
-        btn.classList.add('active');
-        setTimeout(() => btn.classList.remove('active'), 150);
-    }
-}
-
-// ==================== SETUP ====================
-
-document.addEventListener('DOMContentLoaded', () => {
-    initModel();
-
-    // Keyboard handlers
-    document.addEventListener('keydown', (e) => {
-        if (e.repeat) return;
-
-        const button = KEY_TO_BUTTON[e.code];
-        if (button !== undefined) {
-            e.preventDefault();
-            handleGenieButton(button);
-        }
-    });
-
-    // On-screen button clicks
-    document.querySelectorAll('.genie-btn').forEach(btn => {
-        btn.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            const button = parseInt(btn.dataset.btn);
-            handleGenieButton(button);
-        });
-        btn.addEventListener('touchstart', (e) => {
-            e.preventDefault();
-            const button = parseInt(btn.dataset.btn);
-            handleGenieButton(button);
-        });
-    });
+sustainBtn.addEventListener("click", () => setSustain(!state.sustain));
+
+tempSlider.addEventListener("input", () => {
+  state.temperature = parseFloat(tempSlider.value);
+  tempVal.textContent = state.temperature.toFixed(2);
 });
+
+dynBtn.addEventListener("click", () => {
+  state.learnedDynamics = !state.learnedDynamics;
+  dynBtn.setAttribute("aria-pressed", String(state.learnedDynamics));
+  dynBox.classList.toggle("checked", state.learnedDynamics);
+});
+
+function resetInstrument() {
+  stopExcerpt();
+  audio.stopAll();
+  setSustain(false);
+  tempSlider.value = "0.25";
+  state.temperature = 0.25;
+  tempVal.textContent = "0.25";
+  heldKeyboardVoices.clear();
+  heldPointerVoices.clear();
+  btnActiveCounts.fill(0);
+  document.querySelectorAll(".magic-btn.pressed").forEach((b) => b.classList.remove("pressed"));
+  midiActiveCounts.clear();
+  keyElements.forEach((el) => el.classList.remove("active"));
+  if (decoder) decoder.reset();
+}
+
+resetBtn.addEventListener("click", resetInstrument);
+
+// 8 tactile buttons pointer bindings (with exact keydown -> keyup release)
+document.querySelectorAll(".magic-btn").forEach((btn) => {
+  const btnIndex = Number(btn.dataset.btn);
+  btn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    btn.setPointerCapture(e.pointerId);
+    const held = triggerButtonDown(btnIndex, e.timeStamp);
+    if (held) heldPointerVoices.set(e.pointerId, held);
+  });
+  const onUp = (e) => {
+    const held = heldPointerVoices.get(e.pointerId);
+    if (held) {
+      heldPointerVoices.delete(e.pointerId);
+      triggerButtonUp(held);
+    }
+  };
+  btn.addEventListener("pointerup", onUp);
+  btn.addEventListener("pointercancel", onUp);
+});
+
+// Direct 88-key clicks (real Salamander Grand Piano!)
+const heldDirectKeys = new Map();
+keyboardEl.addEventListener("pointerdown", (e) => {
+  const key = e.target.closest("[data-midi]");
+  if (!key) return;
+  e.preventDefault();
+  const midi = Number(key.dataset.midi);
+  const voiceId = audio.noteOn(midi, 88);
+  setKeyLit(midi, +1);
+  spawnVisualNote(midi, 88 / 127);
+  heldDirectKeys.set(e.pointerId, { voiceId, midi });
+});
+const endDirectKey = (e) => {
+  const held = heldDirectKeys.get(e.pointerId);
+  if (held) {
+    heldDirectKeys.delete(e.pointerId);
+    setKeyLit(held.midi, -1);
+    audio.noteOff(held.voiceId);
+  }
+};
+window.addEventListener("pointerup", endDirectKey);
+window.addEventListener("pointercancel", endDirectKey);
+
+// Keyboard shortcuts: 1-8, Numpad 1-8, A S D F J K L ;, Space (hold sustain), R (reset)
+const CODE_TO_BTN = {
+  Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3,
+  Digit5: 4, Digit6: 5, Digit7: 6, Digit8: 7,
+  Numpad1: 0, Numpad2: 1, Numpad3: 2, Numpad4: 3,
+  Numpad5: 4, Numpad6: 5, Numpad7: 6, Numpad8: 7,
+  KeyA: 0, KeyS: 1, KeyD: 2, KeyF: 3,
+  KeyJ: 4, KeyK: 5, KeyL: 6, Semicolon: 7,
+};
+
+window.addEventListener("keydown", (e) => {
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = (e.target && e.target.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+  if (e.code in CODE_TO_BTN) {
+    e.preventDefault();
+    const held = triggerButtonDown(CODE_TO_BTN[e.code], e.timeStamp);
+    if (held) heldKeyboardVoices.set(e.code, held);
+  } else if (e.code === "Space") {
+    e.preventDefault();
+    setSustain(true);
+  } else if (e.code === "KeyR") {
+    e.preventDefault();
+    resetInstrument();
+  }
+});
+
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space") {
+    setSustain(false);
+    return;
+  }
+  const held = heldKeyboardVoices.get(e.code);
+  if (held) {
+    heldKeyboardVoices.delete(e.code);
+    triggerButtonUp(held);
+  }
+});
+
+window.addEventListener("blur", () => {
+  for (const [, held] of heldKeyboardVoices) triggerButtonUp(held);
+  heldKeyboardVoices.clear();
+  setSustain(false);
+});
+
+// Optional Web MIDI controller support
+if (navigator.requestMIDIAccess) {
+  const midiVoices = new Map();
+  navigator
+    .requestMIDIAccess()
+    .then((access) => {
+      const bind = (inp) => {
+        inp.onmidimessage = (msg) => {
+          const [status, note, vel] = msg.data;
+          const cmd = status & 0xf0;
+          if (cmd === 0x90 && vel > 0) {
+            const held = triggerButtonDown(note % 8, msg.timeStamp, vel);
+            if (held) midiVoices.set(note, held);
+          } else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) {
+            const held = midiVoices.get(note);
+            if (held) {
+              midiVoices.delete(note);
+              triggerButtonUp(held);
+            }
+          } else if (cmd === 0xb0 && note === 64) {
+            setSustain(vel >= 64);
+          }
+        };
+      };
+      for (const inp of access.inputs.values()) bind(inp);
+      access.onstatechange = () => {
+        for (const inp of access.inputs.values()) bind(inp);
+      };
+    })
+    .catch(() => {});
+}
+
+/* ================= 5. REAL HELD-OUT MAESTRO EXCERPTS PLAYBACK ================= */
+let excerptTimers = [];
+let activePlayBtn = null;
+
+function stopExcerpt() {
+  for (const id of excerptTimers) clearTimeout(id);
+  excerptTimers = [];
+  if (activePlayBtn) {
+    activePlayBtn.classList.remove("playing");
+    activePlayBtn = null;
+  }
+  btnActiveCounts.fill(0);
+  document.querySelectorAll(".magic-btn.pressed").forEach((b) => b.classList.remove("pressed"));
+  midiActiveCounts.clear();
+  keyElements.forEach((el) => el.classList.remove("active"));
+}
+
+examplesListEl.addEventListener("click", (e) => {
+  const btn = e.target.closest(".play-pill");
+  if (!btn) return;
+  const row = btn.closest(".example-row");
+  const idx = Number(row.dataset.excerpt);
+  const mode = btn.dataset.mode; // "orig" | "decode"
+
+  if (activePlayBtn === btn) {
+    stopExcerpt();
+    audio.stopAll();
+    return;
+  }
+  if (!realExamples[idx] || !decoder) return;
+
+  stopExcerpt();
+  audio.stopAll();
+  decoder.reset();
+
+  activePlayBtn = btn;
+  btn.classList.add("playing");
+
+  const ex = realExamples[idx];
+  const N = ex.times.length;
+
+  for (let i = 0; i < N; i++) {
+    const delayMs = Math.max(0, Math.round(ex.times[i] * 1000) + 50);
+    const id = setTimeout(() => {
+      const btnIdx = ex.buttons[i];
+      let midi, vel;
+      if (mode === "orig") {
+        midi = ex.original_midi[i];
+        vel = ex.original_vel[i];
+      } else {
+        const res = decoder.step(btnIdx, ex.times[i], { temperature: state.temperature });
+        midi = res.midi;
+        vel = state.learnedDynamics && decoder.hasVelocityHead ? Math.round(res.velocity) : ex.original_vel[i];
+      }
+
+      const voiceId = audio.noteOn(midi, vel);
+      setKeyLit(midi, +1);
+      setBtnPressed(btnIdx, +1);
+      spawnVisualNote(midi, vel / 127);
+
+      const nextDtMs = i + 1 < N ? (ex.times[i + 1] - ex.times[i]) * 1000 : 550;
+      const holdMs = Math.min(850, Math.max(140, nextDtMs * 1.1));
+      const relId = setTimeout(() => {
+        audio.noteOff(voiceId);
+        setKeyLit(midi, -1);
+        setBtnPressed(btnIdx, -1);
+      }, holdMs);
+      excerptTimers.push(relId);
+
+      if (i === N - 1) {
+        const endId = setTimeout(() => stopExcerpt(), holdMs + 250);
+        excerptTimers.push(endId);
+      }
+    }, delayMs);
+    excerptTimers.push(id);
+  }
+});
+
+/* ================= 6. SCROLL REVEAL & DIAGRAM SIGNATURE ================= */
+const revealEls = document.querySelectorAll(".reveal");
+const diagramEl = document.getElementById("bottleneck-diagram");
+
+if ("IntersectionObserver" in window && !prefersReduced) {
+  const obs = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("visible");
+          obs.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.12 }
+  );
+  revealEls.forEach((el) => obs.observe(el));
+
+  const diagObs = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          diagramEl.classList.add("drawn");
+          diagObs.unobserve(diagramEl);
+        }
+      });
+    },
+    { threshold: 0.3 }
+  );
+  diagObs.observe(diagramEl);
+} else {
+  revealEls.forEach((el) => el.classList.add("visible"));
+  diagramEl.classList.add("drawn");
+}
+
+/* ================= 7. LOAD WEIGHTS, EXAMPLES & SALAMANDER SAMPLES ================= */
+async function init() {
+  audio.preload().catch((err) => console.error("Sample preload error:", err));
+
+  try {
+    decoder = await PianoGenieDecoder.load("model/decoder.json", "model/decoder.bin");
+    window.magicPiano = {
+      decoder,
+      audio,
+      particles,
+      triggerButtonDown,
+      triggerButtonUp,
+      resetInstrument,
+      setSustain,
+    };
+  } catch (err) {
+    console.error("Failed to load Piano Genie decoder:", err);
+  }
+
+  try {
+    const res = await fetch("model/examples.json");
+    if (res.ok) {
+      realExamples = await res.json();
+    }
+  } catch (err) {
+    console.warn("Could not load MAESTRO examples:", err);
+  }
+}
+
+init();
