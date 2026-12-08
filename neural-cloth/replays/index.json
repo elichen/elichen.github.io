@@ -1,26 +1,34 @@
 [
  {
-  "name": "clip_0_0_fling",
-  "kind": "fling",
+  "name": "clip_0_1_fold",
+  "kind": "fold",
+  "size": [
+   31,
+   31
+  ]
+ },
+ {
+  "name": "clip_0_5_rack_drape",
+  "kind": "rack_drape",
+  "size": [
+   31,
+   31
+  ]
+ },
+ {
+  "name": "clip_1_4_ball_drape",
+  "kind": "ball_drape",
   "size": [
    31,
    26
   ]
  },
  {
-  "name": "clip_0_5_place",
+  "name": "clip_2_3_place",
   "kind": "place",
   "size": [
    31,
-   26
-  ]
- },
- {
-  "name": "clip_1_4_fold",
-  "kind": "fold",
-  "size": [
-   26,
-   26
+   21
   ]
  }
 ]

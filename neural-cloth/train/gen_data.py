@@ -27,11 +27,13 @@ def rollout_fn(size, frames):
     return _ROLLOUTS[key]
 
 
-def make_chunk(rng, size, per_chunk, frames, kind=None):
+def make_chunk(rng, size, per_chunk, frames, kind=None, balanced_kinds=False):
     mesh, fn = rollout_fn(size, frames)
+    all_kinds = ["lift_release", "fold", "fling", "place", "ball_drape", "rack_drape", "pin_wind", "drag_crumple"]
     scs, kinds = [], []
-    for _ in range(per_chunk):
-        _, sc, k = scenes.random_scene(rng, frames, size, kind)
+    for i in range(per_chunk):
+        k_req = all_kinds[i % len(all_kinds)] if balanced_kinds else kind
+        _, sc, k = scenes.random_scene(rng, frames, size, k_req)
         scs.append(sc)
         kinds.append(k)
     batch = {k: jnp.asarray(np.stack([s[k] for s in scs])) for k in scs[0]}
@@ -52,6 +54,7 @@ def main():
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--size", default=None, help="force a cloth size, e.g. 31x31")
     ap.add_argument("--kind", default=None, help="force a scenario, e.g. lift_release")
+    ap.add_argument("--balanced-kinds", action="store_true", help="cycle through all 8 scenario kinds evenly")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     for c in range(args.start, args.start + args.chunks):
@@ -59,9 +62,9 @@ def main():
         if os.path.exists(path):
             continue
         rng = np.random.default_rng([args.seed, c])
-        size = tuple(int(v) for v in args.size.split("x")) if args.size else scenes.SIZES[rng.integers(len(scenes.SIZES))]
+        size = tuple(int(v) for v in args.size.split("x")) if args.size else scenes.pick_size(rng)
         t0 = time.time()
-        out = make_chunk(rng, size, args.per_chunk, args.frames, args.kind)
+        out = make_chunk(rng, size, args.per_chunk, args.frames, args.kind, args.balanced_kinds)
         ok = np.isfinite(out["pos"]).all()
         if not ok:
             print(f"chunk {c}: non-finite positions, skipping", flush=True)

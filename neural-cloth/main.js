@@ -1,7 +1,8 @@
 import { ClothEngine } from './cloth-engine.js';
 import { ClothRenderer, PALETTE, sub, add, scale, dot, cross, norm } from './cloth-render.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e4f7f82c373c5c56b61d21944b77b567f8f1c18a/neural-cloth/';
+const HF_MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f83dcc2b1e27bda7a2b0ac442d1a9caa7a005842/neural-cloth/';
+const MODEL_FILES = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? './' : HF_MODEL_FILES;
 
 const $ = (id) => document.getElementById(id);
 const REST_Y = 0.0045;          // resting height on the table (barrier offset + half the barrier gap)
@@ -72,6 +73,11 @@ function scriptPath(keys) {
   };
 }
 
+const foldArc = (t) => {
+  const u = minJerk(t / 1.8);
+  return [0.575 * (1 - Math.cos(Math.PI * u)) * 0.5, 0.20 * Math.sin(Math.PI * u) + 0.02 * u, 0];
+};
+
 const SCENES = {
   table: {
     label: 'Towel on a table', size: [31, 31], height: 0, hint: 'Drag the towel to pick it up. Hold Shift when you let go to pin it in place.',
@@ -86,7 +92,7 @@ const SCENES = {
   },
   fold: {
     label: 'Robot fold', size: [31, 31], height: 0, hint: 'Two grippers fold the towel in half, then it is yours to drag.',
-    script: { start: 20, corners: 'left', release: 2.2, path: scriptPath([[0.9, [0.3, 0.16, 0]], [1.8, [0.575, 0.02, 0]], [2.2, [0.575, 0.02, 0]]]) },
+    script: { start: 20, corners: 'left', release: 2.2, path: foldArc },
   },
   fling: {
     label: 'Robot fling', size: [31, 26], height: 0, hint: 'A two-handed fling, the way cloth-folding robots flatten laundry.',
@@ -331,7 +337,11 @@ function bindPointer() {
 async function loadClipList() {
   try {
     const list = await fetch('replays/index.json').then((r) => r.json());
-    const names = { fold: 'Fold', fling: 'Fling', place: 'Pick and place', drag: 'Drag', shake: 'Shake', lift_drop: 'Lift and drop', none: 'Drop' };
+    const names = {
+      fold: 'Fold', fling: 'Fling', place: 'Pick and place', drag: 'Drag', shake: 'Shake',
+      lift_drop: 'Lift and drop', lift_release: 'Lift and drop', none: 'Drop',
+      ball_drape: 'Ball drape', rack_drape: 'Towel rack', pin_wind: 'Pin & wind', drag_crumple: 'Crumple',
+    };
     for (const c of list) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -481,7 +491,7 @@ async function measureClipError() {
   if (!c) return;
   const f = c.frame;
   const p = await state.engine.readPositions();
-  if (state.clip !== c || c.frame !== f) return;
+  if (state.clip !== c) return;
   let sum = 0;
   for (let i = 0; i < c.n; i++) {
     const o = (f * c.n + i) * 3;

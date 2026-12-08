@@ -2,14 +2,16 @@
 
 Physics (SI units, y up):
   * membrane: St. Venant-Kirchhoff FEM on triangles (Green strain, 2D Young's modulus)
+    with Kelvin-Voigt internal viscoelastic damping
   * bending: isometric quadratic bending (Bergou et al. 2006), flat rest state; it matches
     discrete shells for small bends and has a constant, exact Hessian
   * time integration: implicit Euler written as an optimization (Gast et al. 2015),
     solved with Newton + preconditioned CG + backtracking line search
   * contact: IPC-style log barriers (Li et al. 2020) against analytic obstacles
     (table plane, spheres, capsules) and between cloth vertices (self-contact),
-    with lagged, smoothed Coulomb friction against obstacles
-  * air drag on triangles (optional wind); grasped vertices follow scripted paths
+    with lagged, smoothed Coulomb friction against obstacles AND cloth-on-cloth self-friction
+  * air drag on triangles (normal pressure + tangential skin friction, optional wind);
+    grasped vertices follow scripted paths
 
 The Newton Hessian is the Gauss-Newton part of each energy (always positive
 semi-definite), applied matrix-free. One frame = SUBSTEPS implicit steps.
@@ -29,16 +31,19 @@ YOUNG = 1500.0            # 2D Young's modulus (N/m)
 POISSON = 0.3
 DHAT = 0.003              # barrier activation distance (m)
 OBS_OFFSET = 0.003        # cloth half-thickness against obstacles (m)
-SELF_THICK = 0.012        # vertex-vertex separation for self-contact (m)
+SELF_THICK = 0.008        # vertex-vertex separation for self-contact (m)
 SELF_EXCLUDE = 2.1 * SPACING  # no self-contact between vertices this close at rest
+SELF_MU_SCALE = 0.8       # cloth-on-cloth friction relative to obstacle mu
+RAYLEIGH_BETA = 3.0e-4    # Kelvin-Voigt membrane damping time constant (s)
 KAPPA = 1.0e4             # barrier stiffness per unit vertex mass (1/s^2)
 FRICTION_EPS_V = 1.0e-3   # static-friction velocity threshold (m/s)
 AIR_DENSITY = 1.2
-DRAG_COEF = 1.2
+DRAG_COEF = 1.2           # normal pressure drag coefficient
+DRAG_TANG = 0.15          # tangential skin-friction drag coefficient
 MAX_SPHERES = 2
 MAX_CAPSULES = 2
 MAX_HANDLES = 2
-SELF_K = 8                # self-contact candidates kept per vertex
+SELF_K = 12               # self-contact candidates kept per vertex
 NEWTON_ITERS = 16
 NEWTON_TOL = 5e-6         # max |dx| (m) to stop Newton
 CG_ITERS = 200
@@ -272,15 +277,20 @@ def make_step(mesh):
 
     def substep(x, v, free, x_pin, obs0, obs1, kb, mu, wind):
         """obs0/obs1: obstacle state at the start/end of the substep."""
-        # --- explicit forces: gravity + aerodynamic drag on triangles
+        # --- explicit forces: gravity + aerodynamic drag on triangles (normal + tangential)
         xt, vt = x[tris], v[tris]
         nrm = jnp.cross(xt[:, 1] - xt[:, 0], xt[:, 2] - xt[:, 0])
         a2 = jnp.sqrt(jnp.sum(nrm * nrm, -1) + 1e-20)
         nrm = nrm / a2[:, None]
         vrel = jnp.mean(vt, 1) - wind
         vn = jnp.sum(vrel * nrm, -1)
-        f_tri = -0.5 * AIR_DENSITY * DRAG_COEF * (0.5 * a2) * vn * jnp.abs(vn)
-        f_air = scatter(jnp.repeat((f_tri[:, None] * nrm / 3)[:, None], 3, 1), tris)
+        v_tang = vrel - vn[:, None] * nrm
+        vmag = jnp.sqrt(jnp.sum(vrel * vrel, -1) + 1e-20)
+        tri_a = 0.5 * a2
+        f_tri_vec = (-0.5 * AIR_DENSITY * tri_a[:, None] * (
+            DRAG_COEF * (vn * jnp.abs(vn))[:, None] * nrm + DRAG_TANG * vmag[:, None] * v_tang
+        ))
+        f_air = scatter(jnp.repeat((f_tri_vec / 3)[:, None], 3, 1), tris)
         x_tilde = x + h * v + h * h * (jnp.asarray(GRAVITY) + f_air / mass[:, None])
 
         # --- start point: current positions, pinned vertices at their targets,
@@ -290,7 +300,9 @@ def make_step(mesh):
         push = jnp.sum(jnp.where(d_new < 0.3 * DHAT, (0.3 * DHAT - d_new), 0.0)[..., None] * n_new, 1)
         x0 = x0 + push
 
-        # --- lagged contact data (friction, self pairs)
+        # --- lagged contact data (obstacle friction, self pairs & self-friction, Kelvin-Voigt base strain)
+        e_prev = strains(x[tris], dm_inv)
+        kv_c = RAYLEIGH_BETA / h
         d_c, n_c, v_c = obstacle_sdf(x, obs0)
         lam = KAPPA * mass[:, None] * jnp.abs(barrier_d1(d_c))  # normal force magnitude
         lam = jnp.where(jnp.isfinite(d_c) & (d_c < DHAT), lam, 0.0)
@@ -300,11 +312,20 @@ def make_step(mesh):
         dpair = jnp.sqrt(jnp.sum((x0[:, None] - x0[pair_idx]) ** 2, -1) + 1e-20) - SELF_THICK
         pair_ok = pair_ok & (dpair > 0)
         pm = 0.5 * (mass[:, None] + mass[pair_idx])
+        # lagged self-contact normal & force for cloth-on-cloth friction
+        diff0 = x[:, None] - x[pair_idx]
+        dist0 = jnp.sqrt(jnp.sum(diff0 * diff0, -1) + 1e-20)
+        pn0 = diff0 / dist0[..., None]
+        dp0 = dist0 - SELF_THICK
+        lam_s = jnp.where(pair_ok & (dp0 < DHAT) & (dp0 > 0), KAPPA * pm * jnp.abs(barrier_d1(dp0)), 0.0)
+        mu_self = SELF_MU_SCALE * mu
 
         def energy(y):
             e_in = 0.5 * jnp.sum(mass[:, None] * (y - x_tilde) ** 2) / (h * h)
             e = strains(y[tris], dm_inv)
             e_mem = jnp.sum(area * jnp.einsum("ti,ij,tj->t", e, Q, e))
+            de = e - e_prev
+            e_damp = kv_c * jnp.sum(area * jnp.einsum("ti,ij,tj->t", de, Q, de))
             kx = jnp.einsum("hi,hid->hd", hinge_g, y[hinges])
             e_bend = kb * jnp.sum(hinge_w * jnp.sum(kx * kx, -1))
             d, _, _ = obstacle_sdf(y, obs1)
@@ -314,18 +335,22 @@ def make_step(mesh):
             u = (y - x)[:, None, :] - obs_disp
             ut = u - jnp.sum(u * n_c, -1, keepdims=True) * n_c
             e_fric = jnp.sum(mu * lam * f0(jnp.sqrt(jnp.sum(ut * ut, -1) + 1e-20), eps_x))
-            return e_in + e_mem + e_bend + e_obs + e_self + e_fric
+            du_s = (y - x)[:, None, :] - (y - x)[pair_idx]
+            du_st = du_s - jnp.sum(du_s * pn0, -1, keepdims=True) * pn0
+            e_sfric = 0.5 * jnp.sum(mu_self * lam_s * f0(jnp.sqrt(jnp.sum(du_st * du_st, -1) + 1e-20), eps_x))
+            return e_in + e_mem + e_damp + e_bend + e_obs + e_self + e_fric + e_sfric
 
         grad_e = jax.grad(energy)
 
         def hess_parts(y):
             J = strain_jac(y[tris], dm_inv).reshape(-1, 3, 9)  # [T,3,9]
-            # Geometric stiffness from the membrane stress, with the 2x2 stress clamped to PSD.
+            # Geometric stiffness from the membrane + damping stress, clamped to PSD.
             e = strains(y[tris], dm_inv)
-            tr = e[:, 0] + e[:, 1]
+            ee = e + kv_c * (e - e_prev)
+            tr = ee[:, 0] + ee[:, 1]
             S = area[:, None, None] * jnp.stack([
-                jnp.stack([2 * MU_S * e[:, 0] + LAM_S * tr, 2 * MU_S * e[:, 2]], -1),
-                jnp.stack([2 * MU_S * e[:, 2], 2 * MU_S * e[:, 1] + LAM_S * tr], -1)], -2)
+                jnp.stack([2 * MU_S * ee[:, 0] + LAM_S * tr, 2 * MU_S * ee[:, 2]], -1),
+                jnp.stack([2 * MU_S * ee[:, 2], 2 * MU_S * ee[:, 1] + LAM_S * tr], -1)], -2)
             S = psd2(S)
             Gm = jnp.einsum("tva,tab,twb->tvw", Bm, S, Bm)  # [T,3,3]
             d, nn, _ = obstacle_sdf(y, obs1)
@@ -337,15 +362,18 @@ def make_step(mesh):
             u = (y - x)[:, None, :] - obs_disp
             ut = u - jnp.sum(u * n_c, -1, keepdims=True) * n_c
             c_fric = mu * lam * f1_over_y(jnp.sqrt(jnp.sum(ut * ut, -1) + 1e-20), eps_x)
-            return J, c_obs, nn, c_self, pn, c_fric, Gm
+            du_s = (y - x)[:, None, :] - (y - x)[pair_idx]
+            du_st = du_s - jnp.sum(du_s * pn0, -1, keepdims=True) * pn0
+            c_sfric = 0.5 * mu_self * lam_s * f1_over_y(jnp.sqrt(jnp.sum(du_st * du_st, -1) + 1e-20), eps_x)
+            return J, c_obs, nn, c_self, pn, c_fric, c_sfric, Gm
 
         def hvp(parts, p):
-            J, c_obs, nn, c_self, pn, c_fric, Gm = parts
+            J, c_obs, nn, c_self, pn, c_fric, c_sfric, Gm = parts
             p = jnp.where(free[:, None], p, 0.0)
             out = mass[:, None] * p / (h * h)
             pt = p[tris].reshape(-1, 9)
             jp = jnp.einsum("tkd,td->tk", J, pt)
-            tri_out = (2 * area[:, None] * jnp.einsum("tkd,kl,tl->td", J, Q, jp)).reshape(-1, 3, 3)
+            tri_out = (2 * (1.0 + kv_c) * area[:, None] * jnp.einsum("tkd,kl,tl->td", J, Q, jp)).reshape(-1, 3, 3)
             tri_out = tri_out + jnp.einsum("tvw,twd->tvd", Gm, p[tris])
             out += pull(tri_out, tri_inc)
             kp = jnp.einsum("hi,hid->hd", hinge_g, p[hinges])
@@ -354,18 +382,21 @@ def make_step(mesh):
             # Pairs are listed from both ends, so each vertex only pulls its own list (x2 for both halves).
             dp = p[:, None, :] - p[pair_idx]
             out += 2 * jnp.sum(c_self[..., None] * jnp.sum(pn * dp, -1, keepdims=True) * pn, 1)
+            dp_t = dp - jnp.sum(dp * pn0, -1, keepdims=True) * pn0
+            out += 2 * jnp.sum(c_sfric[..., None] * dp_t, 1)
             pt_ = p[:, None, :] - jnp.sum(p[:, None, :] * n_c, -1, keepdims=True) * n_c
             out += jnp.sum(c_fric[..., None] * pt_, 1)
             return jnp.where(free[:, None], out, 0.0)
 
         def diag(parts):
-            J, c_obs, nn, c_self, pn, c_fric, Gm = parts
+            J, c_obs, nn, c_self, pn, c_fric, c_sfric, Gm = parts
             dg = jnp.broadcast_to(mass[:, None] / (h * h), (n, 3))
-            dt = 2 * area[:, None] * jnp.einsum("tkd,kl,tld->td", J, Q, J)
+            dt = 2 * (1.0 + kv_c) * area[:, None] * jnp.einsum("tkd,kl,tld->td", J, Q, J)
             dg = dg + pull(dt.reshape(-1, 3, 3) + jnp.diagonal(Gm, axis1=1, axis2=2)[..., None], tri_inc)
             dg = dg + pull(jnp.broadcast_to(((2 * kb * hinge_w)[:, None] * hinge_g ** 2)[..., None], hinge_g.shape + (3,)), hinge_inc)
             dg = dg + jnp.sum(c_obs[..., None] * nn * nn, 1)
             dg = dg + 2 * jnp.sum(c_self[..., None] * pn * pn, 1)
+            dg = dg + 2 * jnp.sum(c_sfric[..., None] * (1 - pn0 * pn0), 1)
             dg = dg + jnp.sum(c_fric[..., None] * (1 - n_c * n_c), 1)
             return jnp.where(free[:, None], dg, 1.0)
 

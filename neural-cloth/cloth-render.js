@@ -103,7 +103,7 @@ function capsuleMesh(seg = 20, rings = 8) {
   const pos = [];
   const idx = [];
   const rows = [];
-  for (let r = 0; r <= rings; r++) rows.push([Math.PI / 2 + (Math.PI / 2) * (r / rings), 0]);
+  for (let r = 0; r <= rings; r++) rows.push([Math.PI - (Math.PI / 2) * (r / rings), 0]);
   for (let r = 0; r <= rings; r++) rows.push([(Math.PI / 2) * (1 - r / rings), 1]);
   rows.forEach(([th, top]) => {
     for (let s = 0; s <= seg; s++) {

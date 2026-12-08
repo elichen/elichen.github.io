@@ -83,39 +83,42 @@
     <h2>How it was made</h2>
     <p>
       <strong>The teacher</strong> is an implicit cloth solver written for this page. It models stretch,
-      shear and bending, friction, and contact with the table, balls, rods and the cloth itself, using
-      barrier functions that never let anything pass through. Each frame takes ten substeps, and each
-      substep is a small optimisation solved with Newton’s method. It is accurate and slow.
+      shear, isometric bending, Kelvin–Voigt internal damping, normal and tangential aerodynamic drag,
+      cloth-on-cloth and obstacle Coulomb friction, and barrier contact with the table, balls, rods and
+      the cloth itself (at 8 mm clearance) so layers never pass through each other. Each frame takes ten
+      substeps solved with Newton’s method. It is accurate and slow.
     </p>
     <p>
-      <strong>The student</strong> is a graph neural network in the style of MeshGraphNets, with a
-      three-level hierarchy borrowed from HOOD: messages pass between neighbouring vertices, between every
-      second vertex and between every fourth, so a tug on one side reaches the far side in a handful of
-      rounds instead of thirty. Vertices that come close in space but lie far apart on the cloth get extra contact edges. Each
-      frame it reads positions, velocities, grippers and nearby obstacles, and predicts every vertex’s
-      acceleration.
+      <strong>The student</strong> is a four-level geometric multigrid V-cycle graph neural network
+      (3.12M parameters, 16 message-passing blocks with SiLU activations and exact bilinear transfer
+      between strides 1, 2, 4 and 8). Coarse levels carry tension across the full towel in one pass, while
+      dynamic spatial contact edges handle folds and self-collision. Each frame it reads two steps of
+      velocity history, surface normals, local curvature, wind, grippers and nearby obstacles, and predicts
+      the residual acceleration on top of ballistic gravity, followed by obstacle projection and a
+      lightweight Verlet-safe vertex–face self-contact pass to keep folded layers cleanly separated.
     </p>
     <p>
-      <strong>Training</strong> used about 750 five-second clips of towels being dropped, dragged, folded,
-      flung, shaken and draped, simulated by the teacher on a laptop GPU. The network learns from the
-      teacher’s frames, and also from the teacher’s physics directly: on its own rollouts it is scored by
-      the energy the solver minimises, so it learns to recover from its own mistakes rather than drift into
-      states the teacher never showed it.
+      <strong>Training</strong> used 576 five-second clips across eight scenarios (draping over balls and
+      racks, folding, flinging, picking and placing, crumpling, lifting and wind gusts) across eight cloth
+      sizes. It trained in three stages: single-step supervision, differentiable 4-step backpropagation
+      through time, and 16-frame autoregressive pushforward with BPTT, strain and self-penetration losses,
+      and exact aerodynamic free-fall and still-table anchors, finished with checkpoint weight averaging.
     </p>
     <p>
-      <strong>How close it gets.</strong> On 16 held-out clips, the network’s towel is on average 5 cm from
-      the teacher’s after half a second and 15 cm after five seconds. The buttons under “Solver vs network”
-      replay three of them side by side. It errs most when a towel that is partly lying on the table is let
-      go: the lifted part falls more slowly than it should.
+      <strong>How close it gets.</strong> Across 32 held-out clips covering all eight scenarios, the
+      network’s median distance from the teacher is 4.5 cm at 0.5 s, 9.4 cm at 1.7 s and 13.5 cm after five
+      seconds (mean 6.3 cm at 0.5 s), with 0.61% mean edge strain and 0.08 cm table creep over two seconds.
+      The four buttons under “Solver vs network” replay held-out clips side by side (3.3–6.9 cm at 5 s).
+      It still drifts most during sustained strong gusts (&gt; 3 m/s) on pinned hanging cloth.
     </p>
     <table class="compare-table">
-      <caption>One frame of a 31 × 26 towel</caption>
+      <caption>One frame of a 31 × 31 towel</caption>
       <thead>
         <tr><th scope="col"></th><th scope="col">Teacher</th><th scope="col">Network</th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row">Work per frame</th><td>~40 Newton steps, ~3,000 conjugate-gradient steps</td><td>One pass, 14 rounds of message passing</td></tr>
-        <tr><th scope="row">Laptop CPU</th><td>0.3–0.7 s</td><td>32 ms</td></tr>
+        <tr><th scope="row">Work per frame</th><td>~40 Newton steps, ~3,000 conjugate-gradient steps</td><td>One pass, 16 multigrid V-cycle blocks (4 levels)</td></tr>
+        <tr><th scope="row">Apple Silicon WebGPU</th><td>—</td><td>~10–18 ms</td></tr>
         <tr><th scope="row">Your GPU</th><td>—</td><td id="stat-step-table">measured above</td></tr>
       </tbody>
     </table>
