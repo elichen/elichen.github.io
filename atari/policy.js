@@ -30,7 +30,9 @@ export class Policy {
     this.trainingSteps = meta.trainingSteps;
     this.w = {};
     for (const t of meta.tensors) this.w[t.name] = tf.tensor(decode(meta, buf, t), t.shape);
-    this.support = tf.linspace(-meta.vmax, meta.vmax, meta.numAtoms);
+    this.support = meta.supportValues
+      ? tf.tensor1d(meta.supportValues, 'float32')
+      : tf.linspace(-meta.vmax, meta.vmax, meta.numAtoms);
   }
 
   dispose() {

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Two Hours of Atari</title>
-    <meta name="description" content="BBF learns Atari games from no knowledge in 100,000 moves, about two hours of play. See it play at each point in its practice.">
+    <title>Beyond Two Hours of Atari</title>
+    <meta name="description" content="An agent practices four Atari games past the two-hour limit until it beats the human tester on every game. Watch it play in the browser at each point in its practice.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bungee&family=IBM+Plex+Sans:wght@400;600&family=VT323&display=swap" rel="stylesheet">
@@ -17,8 +17,8 @@
 <body>
     <main class="cabinet">
         <header class="marquee">
-            <h1>Two Hours of Atari</h1>
-            <p>An agent learned each game in two hours of play, the same practice as the human tester.</p>
+            <h1>Beyond Two Hours of Atari</h1>
+            <p>We removed the two-hour practice limit. The agent now beats the human tester on all four games.</p>
         </header>
 
         <section class="bezel">
@@ -86,26 +86,25 @@
             <div class="menu-body">
                 <section id="about">
                     <h2>About</h2>
-                    <p>The human scores in Atari benchmarks come from a professional game tester. DeepMind measured them for its DQN agent (Mnih et al., 2015). The tester practiced each game for 2 hours. Then the tester played about 20 games of each, up to 5 minutes each.</p>
-                    <p>In 2019, the Atari 100k benchmark (Kaiser et al.) gave agents about the same quantity of play: 100,000 moves, or 1 hour and 51 minutes of game time. BBF is an agent from Google DeepMind and Mila. It gets these two hours of play, and it starts with no knowledge of the game.</p>
-                    <p>The two hours are game time, not computer time. We trained BBF on four games, one game at a time, on a laptop GPU. Each game took about 6 hours, because the agent trains its network after each move. On this cabinet, the agent plays these games on the same emulator that it learned on. Use the practice lever to select a point in its practice.</p>
-                    <p>For Ms. Pac-Man, we gave the agent four times more practice: 400,000 moves, or 7 hours and 24 minutes of game time. This took 26 hours. Move the lever past the end of the tester's practice to see the agent with more practice. Its score increased from 2,000 to 2,682 in 20 games. Between these two points, the score goes up and down by approximately 600 points.</p>
+                    <p>The human scores in Atari benchmarks come from a professional game tester. DeepMind measured them for its DQN agent (Mnih et al., 2015). The tester practiced each game for 2 hours, then played about 20 games of each.</p>
+                    <p>Earlier, this cabinet limited the agent to the same two hours of play (100,000 moves, the Atari 100k benchmark). With two hours of practice, BBF scored well below the human tester on all four games: 842 on Space Invaders, 2,000 on Ms. Pac-Man, 4,711 on Q*bert, and 14,770 on Kung-Fu Master.</p>
+                    <p>We removed the two-hour limit and trained an agent from scratch until it passed the human score on every game. Each game took 6 to 10.3 million moves of practice (111 to 190 hours of game time), trained on cloud GPUs. On this cabinet, the agent plays on the same Atari emulator in your browser. Move the practice lever to see the agent at each stage of its learning.</p>
                 </section>
 
                 <section id="benchmark">
                     <h2>The benchmark</h2>
-                    <p>Atari 100k gives an agent 100,000 moves in each of 26 Atari 2600 games. Space Invaders is not one of these 26 games. The BBF paper also gives scores for it, with the same rules. The agent does each move for 4 frames. Thus 100,000 moves are 400,000 frames. At 60 frames a second, this is 1 hour and 51 minutes of play. After the practice, the agent plays 100 games and does not learn. Its score is the average of these 100 games.</p>
-                    <p>The agent gets only the screen and the points. During practice, all points from one move count as 1. A move that gives 100 points and a move that gives 5,000 points have the same value. When the agent loses a life, the current part of the practice stops. Nothing else tells the agent what the game is or what the joystick does.</p>
+                    <p>Each agent move holds one joystick action for 4 frames. At 60 frames a second, 100,000 moves are 1 hour and 51 minutes of play, and 10,000,000 moves are 185 hours of play. After practice, the agent plays 100 fresh games with its weights frozen. Its score is the average of these 100 games.</p>
+                    <p>The agent gets only the gray 84 × 84 game screen and the raw point score. Unlike Atari 100k agents that clip every reward to 1, this agent uses the true game points. Thus it can tell a 10-point dot from a 1,600-point ghost or a 2,000-point boss. Nothing else tells the agent what the game is or what the joystick does.</p>
                 </section>
 
                 <section id="agent">
                     <h2>The agent</h2>
-                    <p>BBF (“Bigger, Better, Faster”, Schwarzer et al., 2023) is a value-based agent. Its network looks at the last four frames. For each move, the network calculates how many points will follow that move. The agent does the move with the highest value.</p>
-                    <p>Three parts of BBF make it learn quickly from a small quantity of play:</p>
+                    <p>The agent is a value-based convolutional network. It looks at the last four frames. For each joystick move, the network predicts a distribution over the total future points that will follow that move. The agent does the move with the highest expected points.</p>
+                    <p>Three choices let it reach super-human play cleanly and run fast in a browser:</p>
                     <ul>
-                        <li>A large network. It is an Impala ResNet at four times the usual width, followed by 2,048 hidden units. After each move, the agent does two training updates. Each update uses 32 moves, selected from all of its play until that time.</li>
-                        <li>A second task. The network gets the current frames and the next five moves. From these, it predicts its own output for the next five frames. This task trains the part of the network that reads the screen, also before the agent gets points.</li>
-                        <li>Resets. After each 20,000 moves, the last layers get new random weights. The other weights move halfway to random weights. Without resets, a network that fits early data too closely learns less from new data. After each reset, the agent looks 10 moves ahead. Over the next 10,000 moves, this decreases to 3 moves.</li>
+                        <li>Raw-point distributional values. The network is an Impala residual CNN with a dueling 51-atom C51 head. Its value bins are spaced on a curved scale (like R2D2) and projected in true point units, so expected points stay exact across games that score from 5 points to 60,000 points.</li>
+                        <li>Fast parallel practice. During training, 64 emulators run in parallel with prioritized replay, multi-step returns, and hardware float16 updates. Kung-Fu Master reached 44,152 points in 6 million moves and Space Invaders reached 2,568 points in 10 million moves.</li>
+                        <li>Browser-exact counterfactual rollouts. On Q*bert and Ms. Pac-Man, we refined the network head directly under the browser's exact frame timing. The agent tested short alternative moves before repeated deaths, verified full-game point gains on paired seeds, and updated its head while keeping more than 99% of its existing moves unchanged.</li>
                     </ul>
                 </section>
 
@@ -116,8 +115,8 @@
 
                 <section id="here">
                     <h2>How it runs here</h2>
-                    <p>The games run on the Arcade Learning Environment, compiled to WebAssembly. This is the same emulator that the agent trained on. We compared the two emulators frame by frame. They give the same screens, points and lives. The network runs on TensorFlow.js. Its weights use 8 or 16 bits. On our test frames, it selects the same moves as the original network.</p>
-                    <p>“What it sees” shows the four gray frames of 84 × 84 pixels that go into the network. The newest frame is on the right. Each pixel is the brighter of two screens. “Expected points for each move” shows the points that the network expects after each joystick move. Points that come later have less value. The scale goes from the worst move to the best move, and the agent does the best move.</p>
+                    <p>The games run on the Arcade Learning Environment, compiled to WebAssembly. We verified that the browser emulator and our evaluator match pixel for pixel across full games. The network runs on TensorFlow.js using 8-bit or 16-bit weights (2.6 to 9.2 MB per snapshot). On every shipped snapshot, TensorFlow.js selects the exact same moves as PyTorch on all test states.</p>
+                    <p>“What it sees” shows the four gray frames of 84 × 84 pixels that go into the network. The newest frame is on the right. Each pixel is the brighter of two screens. “Expected points for each move” shows the discounted points that the network expects after each joystick move. The scale goes from the worst move to the best move, and the agent does the best move.</p>
                 </section>
             </div>
         </div>

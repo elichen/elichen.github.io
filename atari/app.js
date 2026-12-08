@@ -33,8 +33,10 @@ AudioContext.prototype.createScriptProcessor = function (size, inputs, outputs) 
 const ACTION_NAMES = ['NOOP', 'FIRE', 'UP', 'RIGHT', 'LEFT', 'DOWN', 'UPRIGHT', 'UPLEFT', 'DOWNRIGHT', 'DOWNLEFT',
   'UPFIRE', 'RIGHTFIRE', 'LEFTFIRE', 'DOWNFIRE', 'UPRIGHTFIRE', 'UPLEFTFIRE', 'DOWNRIGHTFIRE', 'DOWNLEFTFIRE'];
 const ARROWS = { UP: '↑', DOWN: '↓', LEFT: '←', RIGHT: '→', UPRIGHT: '↗', UPLEFT: '↖', DOWNRIGHT: '↘', DOWNLEFT: '↙' };
-// Weights live on Hugging Face, pinned to a commit (model/ is the local copy, not on Pages).
-const MODEL = 'https://huggingface.co/elichen77/bbf-atari100k-tfjs/resolve/8576883fcc0f7b277c9470c603d94beb527642eb/';
+// Weights live on Hugging Face, pinned to a commit (use ?local=1 to load from local model/).
+const MODEL = new URLSearchParams(location.search).has('local')
+  ? 'model/'
+  : 'https://huggingface.co/elichen77/atari-superhuman-tfjs/resolve/2066fd18130237411e082950a947b6a3d53bd557/';
 const MOVES_PER_MINUTE = 60 * 60 / 4;  // 4 frames per move at 60 frames a second
 
 const $ = id => document.getElementById(id);
@@ -109,10 +111,10 @@ async function selectGame(entry, step) {
   app.entry = entry;
   const slider = $('practice');
   slider.max = entry.snapshots.length - 1;
-  // opens on the snapshot with the best average score (the last one if none are scored yet)
-  const best = entry.snapshots.reduce((b, s, i) => (s.eval ?? -Infinity) >= (entry.snapshots[b].eval ?? -Infinity) ? i : b, entry.snapshots.length - 1);
-  const i = step == null ? best : entry.snapshots.findIndex(s => s.step === step);
-  slider.value = Math.max(0, i);
+  // opens on the verified final super-human snapshot (or the last snapshot if none is marked final)
+  const targetStep = step ?? entry.final?.step;
+  const idx = targetStep == null ? -1 : entry.snapshots.findIndex(s => s.step === targetStep);
+  slider.value = idx >= 0 ? idx : entry.snapshots.length - 1;
   await loadSnapshot();
 }
 
@@ -159,19 +161,30 @@ async function loadSnapshot() {
 function drawCurve() {
   const e = app.entry, svg = $('curve'), sel = +$('practice').value;
   const pts = [{ step: 0, eval: e.random }, ...e.snapshots].filter(s => s.eval != null);
-  const W = 520, H = 110, L = 40, B = 18, T = 6;
-  const xmax = Math.max(100000, ...e.snapshots.map(s => s.step)), ymax = Math.max(e.human, ...pts.map(p => p.eval)) * 1.1;
+  const W = 520, H = 110, L = 44, B = 18, T = 10;
+  const xmax = Math.max(100000, ...e.snapshots.map(s => s.step)), ymax = Math.max(e.human, ...pts.map(p => p.eval)) * 1.12;
   const x = s => L + (W - L - 4) * s / xmax, y = v => T + (H - B - T) * (1 - v / ymax);
-  const k = v => v >= 1000 ? `${Math.round(v / 1000)}k` : `${v}`;
+  const k = v => v >= 10000 ? `${Math.round(v / 1000)}k` : v >= 1000 ? `${+(v / 1000).toFixed(1)}k` : `${v}`;
   let h = `<line class="axis" x1="${L}" y1="${H - B}" x2="${W - 4}" y2="${H - B}"/>`;
-  const ticks = xmax > 100000 ? [0, 60, 120, 180, 240, 300, 360, 420] : [0, 30, 60, 90];
-  for (const m of ticks) h += `<text x="${x(m * MOVES_PER_MINUTE)}" y="${H - 4}" text-anchor="middle">${!m ? '0' : xmax > 100000 ? `${m / 60} h` : `${m} min`}</text>`;
-  // a run with more practice than Atari 100k: mark where the tester's practice ends
-  if (xmax > 100000) h += `<line class="human" x1="${x(100000)}" x2="${x(100000)}" y1="${T}" y2="${H - B}"/>`
-    + `<text x="${x(100000) + 4}" y="${y(ymax * 0.62)}">end of the</text><text x="${x(100000) + 4}" y="${y(ymax * 0.62) + 13}">tester's practice</text>`;
-  h += `<line class="human" x1="${L}" x2="${W - 4}" y1="${y(e.human)}" y2="${y(e.human)}"/>`;
-  h += `<text x="${W - 4}" y="${y(e.human) - 4}" text-anchor="end">human tester, ${Math.round(e.human).toLocaleString()}</text>`;
-  for (const v of [0, ymax / 2]) h += `<text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${k(Math.round(v / 1000) * 1000)}</text>`;
+  if (xmax > 100000) {
+    const maxH = xmax / (60 * MOVES_PER_MINUTE);
+    const stepH = [1, 2, 5, 10, 20, 25, 40, 50, 100].find(s => maxH / s <= 5.5) ?? 50;
+    for (let hr = 0; hr <= maxH + 1e-6; hr += stepH) {
+      h += `<text x="${x(hr * 60 * MOVES_PER_MINUTE)}" y="${H - 4}" text-anchor="middle">${hr ? `${hr} h` : '0'}</text>`;
+    }
+    if (xmax < 2000000) {
+      h += `<line class="human" x1="${x(100000)}" x2="${x(100000)}" y1="${T}" y2="${H - B}"/>`
+        + `<text x="${x(100000) + 4}" y="${y(ymax * 0.62)}">end of the</text><text x="${x(100000) + 4}" y="${y(ymax * 0.62) + 13}">tester's practice</text>`;
+    }
+  } else {
+    for (const m of [0, 30, 60, 90]) h += `<text x="${x(m * MOVES_PER_MINUTE)}" y="${H - 4}" text-anchor="middle">${m ? `${m} min` : '0'}</text>`;
+  }
+  const hy = y(e.human);
+  const hLabelY = hy - 4 < T + 10 ? hy + 13 : hy - 4;
+  h += `<line class="human" x1="${L}" x2="${W - 4}" y1="${hy}" y2="${hy}"/>`;
+  h += `<text x="${W - 4}" y="${hLabelY}" text-anchor="end">human tester, ${Math.round(e.human).toLocaleString()}</text>`;
+  const yMid = ymax >= 10000 ? Math.round((ymax / 2) / 1000) * 1000 : Math.round((ymax / 2) / 500) * 500;
+  for (const v of [0, yMid]) h += `<text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${k(v)}</text>`;
   h += `<polyline class="line" points="${pts.map(p => `${x(p.step)},${y(p.eval)}`).join(' ')}"/>`;
   e.snapshots.forEach((s, i) => {
     if (s.eval == null) return;
@@ -319,14 +332,20 @@ app.evaluate = async (n = 10, seed = 1000) => {
 
 function renderResults() {
   const n = v => Math.round(v).toLocaleString();
-  const rows = app.manifest.games.map(g => `<tr><td>${g.title}</td>
-      ${g.final ? `<td class="ours">${n(g.final.score)}${g.final.games ? `*` : ''}</td>` : '<td class="dim">training</td>'}
-      <td>${n(g.paper.mean)} <span class="dim">(${n(g.paper.min)}–${n(g.paper.max)})</span></td>
-      <td>${n(g.human)}</td><td>${n(g.random)}</td></tr>`).join('');
-  $('results-table').innerHTML = `<table class="results"><thead><tr><th>Game</th><th>Our run<br>1 seed</th>
-    <th>Paper, 14 seeds<br>mean (range)</th><th>Human</th><th>Random</th></tr></thead><tbody>${rows}</tbody></table>
-    <p>Each score is the average of 100 games after 100,000 moves of practice. The paper's scores are for BBF with two updates per move, the same setting as our run.</p>
-    <p>* Our Ms. Pac-Man run continued to 400,000 moves, or 7 hours and 24 minutes of game time. Its score after 100,000 moves is the average of 20 games. After 400,000 moves, it scored 2,527 in 100 games. Two other runs that stopped at 100,000 moves scored 1,258 and 2,053. Thus the difference between two runs can be as large as the gain from four times the practice.</p>`;
+  const fmtMoves = s => `${(s / 1e6).toFixed(1)}M`;
+  const rows = app.manifest.games.map(g => {
+    const f = g.final;
+    const scoreCell = f
+      ? `<td class="ours">${n(f.score)}${f.ci95 ? ` <span class="dim">± ${n(f.ci95)}</span>` : ''}</td>`
+      : '<td class="dim">training</td>';
+    const pracCell = f?.step ? `<td>${fmtMoves(f.step)}</td>` : '<td class="dim">–</td>';
+    const bbfScore = g.bbf100k?.score ?? g.paper?.mean;
+    return `<tr><td>${g.title}</td>${scoreCell}${pracCell}<td>${n(bbfScore)}</td><td>${n(g.human)}</td><td>${n(g.random)}</td></tr>`;
+  }).join('');
+  $('results-table').innerHTML = `<table class="results"><thead><tr><th>Game</th><th>Super-human run<br>100 games (± 95% CI)</th>
+    <th>Practice<br>moves</th><th>BBF<br>2 hours</th><th>Human</th><th>Random</th></tr></thead><tbody>${rows}</tbody></table>
+    <p>Each super-human score is the average of 100 held-out games played with the exact browser rules and exported weights. On all four games, the lower end of the 95% confidence interval is above the human tester's score.</p>
+    <p>Practice moves count all game moves used during training, including counterfactual search rollouts for Q*bert (0.6M moves) and Ms. Pac-Man (3.3M moves). BBF 2 hours shows the previous 100,000-move scores from this cabinet.</p>`;
 }
 
 // ---------- Sound: on by default; browsers start audio only after a click or tap ----------

@@ -1,2 +1,5 @@
 model/
 cmp/
+training/runs/
+**/__pycache__/
+*.pyc
