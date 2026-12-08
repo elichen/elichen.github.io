@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>R.C. PRO-AM — NES Isometric Racing</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23101218'/%3E%3Crect x='1' y='1' width='7' height='7' fill='%23e82818'/%3E%3Crect x='8' y='1' width='7' height='7' fill='%23f8f8fc'/%3E%3Crect x='1' y='8' width='7' height='7' fill='%23f8f8fc'/%3E%3Crect x='8' y='8' width='7' height='7' fill='%23e82818'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="cabinet">
+    <header class="top-strip">
+      <a href="../index.html" class="back-link">&lt; HOME</a>
+      <span class="badge">NES 8-BIT EDITION</span>
+      <div class="toggles">
+        <button id="btn-steer" class="ctrl-btn" title="Switch steering mode (C)">STEER: RC</button>
+        <button id="btn-crt" class="ctrl-btn active" title="Toggle CRT scanlines (V)">CRT: ON</button>
+        <button id="btn-mute" class="ctrl-btn" title="Toggle audio (M)">SFX: ON</button>
+      </div>
+    </header>
+
+    <main class="screen-bezel">
+      <div class="screen-wrap crt-on" id="screen-wrap">
+        <canvas id="game" width="480" height="360"></canvas>
+        <div class="crt-overlay" aria-hidden="true"></div>
+      </div>
+    </main>
+
+    <footer class="controls-bar">
+      <div class="key-group"><kbd>&larr;</kbd><kbd>&rarr;</kbd> <span>STEER</span></div>
+      <div class="key-group"><kbd>&uarr;</kbd> / <kbd>Z</kbd> <span>GAS</span></div>
+      <div class="key-group"><kbd>&darr;</kbd> <span>BRAKE</span></div>
+      <div class="key-group"><kbd>SPACE</kbd> / <kbd>X</kbd> <span>FIRE</span></div>
+      <div class="key-group"><kbd>P</kbd> <span>PAUSE</span></div>
+      <div class="key-group"><kbd>C</kbd> <span>STEER MODE</span></div>
+    </footer>
+
+    <!-- Touch controls shown on touch devices -->
+    <div class="touch-controls" id="touch-controls" aria-label="Touch controls">
+      <div class="touch-left">
+        <button class="touch-btn" data-key="ArrowLeft">&larr;</button>
+        <button class="touch-btn" data-key="ArrowRight">&rarr;</button>
+      </div>
+      <div class="touch-right">
+        <button class="touch-btn fire" data-key="Space">FIRE</button>
+        <button class="touch-btn gas" data-key="ArrowUp">GAS</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="tracks.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

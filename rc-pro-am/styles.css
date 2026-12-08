@@ -1,0 +1,239 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: #0d0e14;
+  color: #f4f4f8;
+  font-family: 'Press Start 2P', ui-monospace, 'Courier New', monospace;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 35%, #1d2030 0%, #0d0e14 68%, #07080b 100%);
+}
+
+.cabinet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 1040px;
+  height: 100vh;
+  padding: 12px 16px;
+}
+
+.top-strip {
+  width: 100%;
+  max-width: 960px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+}
+
+.back-link {
+  color: #9ea4bd;
+  text-decoration: none;
+  padding: 6px 10px;
+  border: 2px solid #2b2f44;
+  background: #141622;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.back-link:hover {
+  color: #ffd838;
+  border-color: #ffd838;
+}
+
+.badge {
+  color: #e83820;
+  text-shadow: 0 2px 0 #4a0c04;
+  font-size: 10px;
+}
+
+.toggles {
+  display: flex;
+  gap: 8px;
+}
+
+.ctrl-btn {
+  font-family: inherit;
+  font-size: 9px;
+  color: #c8cde0;
+  background: #171926;
+  border: 2px solid #353a54;
+  padding: 6px 9px;
+  cursor: pointer;
+  letter-spacing: 0.4px;
+}
+
+.ctrl-btn:hover {
+  border-color: #ffd838;
+  color: #fff;
+}
+
+.ctrl-btn.active {
+  border-color: #48c860;
+  color: #90f8a0;
+}
+
+.screen-bezel {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 960px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.screen-wrap {
+  position: relative;
+  height: 100%;
+  max-height: 720px;
+  aspect-ratio: 4 / 3;
+  max-width: 100%;
+  background: #000;
+  border: 6px solid #262938;
+  box-shadow:
+    0 0 0 2px #090a0f,
+    0 18px 48px rgba(0, 0, 0, 0.72),
+    inset 0 0 24px rgba(0, 0, 0, 0.8);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+#game {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  background: #000;
+}
+
+.crt-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0) 2px,
+      rgba(0, 0, 0, 0.19) 3px,
+      rgba(0, 0, 0, 0.19) 4px
+    ),
+    radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 64%, rgba(0, 0, 0, 0.36) 100%);
+}
+
+.screen-wrap.crt-on .crt-overlay {
+  opacity: 1;
+}
+
+.controls-bar {
+  width: 100%;
+  max-width: 960px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 18px;
+  font-size: 9px;
+  color: #8f95ad;
+  padding: 4px 0;
+}
+
+.key-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+kbd {
+  display: inline-block;
+  font-family: inherit;
+  font-size: 8px;
+  color: #f8f8ff;
+  background: #1f2233;
+  border: 2px solid #444a69;
+  border-bottom-width: 3px;
+  padding: 3px 6px;
+  border-radius: 3px;
+}
+
+.touch-controls {
+  display: none;
+  width: 100%;
+  max-width: 640px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 4px 2px;
+  gap: 12px;
+}
+
+.touch-left, .touch-right {
+  display: flex;
+  gap: 10px;
+}
+
+.touch-btn {
+  font-family: inherit;
+  font-size: 13px;
+  color: #fff;
+  background: #23273a;
+  border: 3px solid #525a82;
+  border-radius: 8px;
+  min-width: 64px;
+  height: 52px;
+  padding: 0 12px;
+  touch-action: none;
+}
+
+.touch-btn.gas {
+  background: #1f5c2d;
+  border-color: #54c96d;
+}
+
+.touch-btn.fire {
+  background: #7c1f1a;
+  border-color: #f05a46;
+}
+
+.touch-btn:active, .touch-btn.pressed {
+  transform: translateY(2px);
+  filter: brightness(1.25);
+}
+
+@media (pointer: coarse), (max-width: 720px) {
+  .controls-bar {
+    display: none;
+  }
+  .touch-controls {
+    display: flex;
+  }
+  .badge {
+    display: none;
+  }
+  .cabinet {
+    padding: 8px;
+    gap: 6px;
+  }
+}
