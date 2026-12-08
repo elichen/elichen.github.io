@@ -182,7 +182,7 @@ function drawCurve() {
   const hy = y(e.human);
   const hLabelY = hy - 4 < T + 10 ? hy + 13 : hy - 4;
   h += `<line class="human" x1="${L}" x2="${W - 4}" y1="${hy}" y2="${hy}"/>`;
-  h += `<text x="${W - 4}" y="${hLabelY}" text-anchor="end">human tester, ${Math.round(e.human).toLocaleString()}</text>`;
+  h += `<text x="${L + 6}" y="${hLabelY}" text-anchor="start" paint-order="stroke" stroke="var(--lcd)" stroke-width="4" stroke-linejoin="round">human tester, ${Math.round(e.human).toLocaleString()}</text>`;
   const yMid = ymax >= 10000 ? Math.round((ymax / 2) / 1000) * 1000 : Math.round((ymax / 2) / 500) * 500;
   for (const v of [0, yMid]) h += `<text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${k(v)}</text>`;
   h += `<polyline class="line" points="${pts.map(p => `${x(p.step)},${y(p.eval)}`).join(' ')}"/>`;
