@@ -1,0 +1,138 @@
+{
+  "file": "calibrator.bin",
+  "tensors": {
+    "damping_net.0.weight": {
+      "offset": 0,
+      "length": 672,
+      "shape": [
+        96,
+        7
+      ]
+    },
+    "damping_net.0.bias": {
+      "offset": 672,
+      "length": 96,
+      "shape": [
+        96
+      ]
+    },
+    "damping_net.2.weight": {
+      "offset": 768,
+      "length": 9216,
+      "shape": [
+        96,
+        96
+      ]
+    },
+    "damping_net.2.bias": {
+      "offset": 9984,
+      "length": 96,
+      "shape": [
+        96
+      ]
+    },
+    "damping_net.4.weight": {
+      "offset": 10080,
+      "length": 96,
+      "shape": [
+        1,
+        96
+      ]
+    },
+    "damping_net.4.bias": {
+      "offset": 10176,
+      "length": 1,
+      "shape": [
+        1
+      ]
+    },
+    "trans_net.0.weight": {
+      "offset": 10177,
+      "length": 384,
+      "shape": [
+        64,
+        6
+      ]
+    },
+    "trans_net.0.bias": {
+      "offset": 10561,
+      "length": 64,
+      "shape": [
+        64
+      ]
+    },
+    "trans_net.2.weight": {
+      "offset": 10625,
+      "length": 4096,
+      "shape": [
+        64,
+        64
+      ]
+    },
+    "trans_net.2.bias": {
+      "offset": 14721,
+      "length": 64,
+      "shape": [
+        64
+      ]
+    },
+    "trans_net.4.weight": {
+      "offset": 14785,
+      "length": 512,
+      "shape": [
+        8,
+        64
+      ]
+    },
+    "trans_net.4.bias": {
+      "offset": 15297,
+      "length": 8,
+      "shape": [
+        8
+      ]
+    }
+  },
+  "metrics": {
+    "split": "whole-object held-out (6 train objects -> 4 unseen test objects)",
+    "n_train": 360,
+    "n_test": 240,
+    "base_mr_stft": 5.6734,
+    "neural_mr_stft": 4.925,
+    "base_log_gamma_mae": 1.3854,
+    "neural_log_gamma_mae": 1.0616,
+    "unseen_objects": {
+      "94_GlassGoblet": {
+        "material": "glass",
+        "n_test": 60,
+        "base_mr_stft": 5.4398,
+        "neural_mr_stft": 4.8273,
+        "base_log_gamma_mae": 1.3303,
+        "neural_log_gamma_mae": 1.463
+      },
+      "17_IronSkillet": {
+        "material": "steel",
+        "n_test": 60,
+        "base_mr_stft": 4.4255,
+        "neural_mr_stft": 3.7879,
+        "base_log_gamma_mae": 1.708,
+        "neural_log_gamma_mae": 1.9439
+      },
+      "34_WoodMug": {
+        "material": "oak",
+        "n_test": 60,
+        "base_mr_stft": 7.7248,
+        "neural_mr_stft": 6.8807,
+        "base_log_gamma_mae": 1.5362,
+        "neural_log_gamma_mae": 0.347
+      },
+      "64_CeramicMug": {
+        "material": "ceramic",
+        "n_test": 60,
+        "base_mr_stft": 5.1931,
+        "neural_mr_stft": 4.278,
+        "base_log_gamma_mae": 0.8549,
+        "neural_log_gamma_mae": 0.428
+      }
+    }
+  }
+}

@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>impact — physical &amp; neural acoustic simulator</title>
+  <meta name="description" content="Ultra-realistic 3D sound simulator for glass, metal, wood, ceramic, and multi-material combinations. 3D tetrahedral FEM, MuJoCo contacts, 48 kHz modal AudioWorklet, brittle shattering, and neural real-to-sim calibration trained on RealImpact.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230f0e12'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23f05a24'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <nav class="te-nav">
+    <div class="te-nav-left">
+      <a href="../index.html" class="te-back">← elichen.github.io</a>
+      <span class="te-brand">impact / acoustic bench</span>
+    </div>
+    <div class="te-nav-meta">
+      <span><span class="te-dot dot-orange"></span>3d fem + neural real-to-sim</span>
+      <span><span class="te-dot dot-blue"></span>mujoco 500 hz</span>
+      <span><span class="te-dot dot-green"></span>48 khz audioworklet · 0 samples</span>
+    </div>
+  </nav>
+
+  <header class="te-hero">
+    <h1>impact.</h1>
+    <p class="te-hero-sub">
+      physically simulated sound for glass, metal, wood, ceramic, and multi-material composites — zero audio recordings.
+      tap anywhere, scrape or rub a wine glass rim, pour steel bearings into ceramic, or drop crystal to shatter it into 22 independently ringing 3d shards.
+    </p>
+  </header>
+
+  <main class="te-bench">
+    <section class="te-stage-col" aria-label="3D acoustic bench">
+      <div class="te-stage">
+        <canvas id="viewport" tabindex="0" aria-label="Interactive 3D acoustic bench"></canvas>
+        <div class="stage-hud-top">
+          <div id="status" class="stage-status">loading 3d fem meshes, mujoco wasm, and neural calibrator…</div>
+          <div class="stage-meters">
+            <span id="meter-modes">0 modes</span>
+            <span id="meter-db">-∞ db</span>
+          </div>
+        </div>
+        <div class="stage-hud-bottom">
+          <div id="stage-hint" class="stage-hint">click object to strike · drag to grab or scrape · right-drag to orbit · scroll to zoom</div>
+          <div id="event-badge" class="stage-event-badge">ready — click any object to enable audio</div>
+        </div>
+      </div>
+
+      <div class="te-telemetry">
+        <div class="te-scope-card">
+          <div class="te-card-label">
+            <span>waveform · 48 khz live output</span>
+            <span id="scope-peak">0.000</span>
+          </div>
+          <canvas id="scope" class="te-scope-canvas" width="420" height="76"></canvas>
+        </div>
+        <div class="te-scope-card">
+          <div class="te-card-label">
+            <span>3d eigenmodes</span>
+            <span id="spec-info">—</span>
+          </div>
+          <canvas id="spectrum" class="te-scope-canvas" width="560" height="76"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <aside class="te-deck" aria-label="Acoustic controls">
+      <div class="te-block">
+        <div class="te-block-title">
+          <span>01 · scene combination</span>
+          <span class="te-block-tag">multi-body</span>
+        </div>
+        <div class="te-btn-grid cols-1" id="scene-buttons" role="group" aria-label="Scene presets">
+          <button type="button" class="te-pad" data-scene="showcase" aria-pressed="true">
+            <span><span class="te-dot dot-orange"></span>glass, brass &amp; oak bench</span>
+            <span class="te-pad-sub">clink · shatter</span>
+          </button>
+          <button type="button" class="te-pad" data-scene="bowl_pour" aria-pressed="false">
+            <span><span class="te-dot dot-yellow"></span>ceramic bowl + steel &amp; glass marbles</span>
+            <span class="te-pad-sub">clatter · swirl</span>
+          </button>
+          <button type="button" class="te-pad" data-scene="composites" aria-pressed="false">
+            <span><span class="te-dot dot-blue"></span>multi-material composites</span>
+            <span class="te-pad-sub">coupled fem</span>
+          </button>
+          <button type="button" class="te-pad" data-scene="oak_bowl" aria-pressed="false">
+            <span><span class="te-dot dot-green"></span>turned oak bowl + brass bell</span>
+            <span class="te-pad-sub">orthotropic wood</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="te-block">
+        <div class="te-block-title">
+          <span>02 · interaction tool</span>
+          <span class="te-block-tag">mode</span>
+        </div>
+        <div class="te-btn-grid cols-3" id="tool-buttons" role="group" aria-label="Interaction mode">
+          <button type="button" class="te-pad" data-tool="strike" aria-pressed="true"><span>tap</span></button>
+          <button type="button" class="te-pad" data-tool="scrape" aria-pressed="false"><span>scrape</span></button>
+          <button type="button" class="te-pad" data-tool="grab" aria-pressed="false"><span>grab</span></button>
+        </div>
+      </div>
+
+      <div class="te-block">
+        <div class="te-block-title">
+          <span>03 · physics actions</span>
+          <span class="te-block-tag">live mujoco</span>
+        </div>
+        <div class="te-actions">
+          <button type="button" class="te-pad accent-black" id="btn-pour">
+            <span>pour 12 marbles</span>
+            <span class="te-pad-sub">p</span>
+          </button>
+          <button type="button" class="te-pad accent-orange" id="btn-drop-glass">
+            <span>drop wine glass</span>
+            <span class="te-pad-sub">d</span>
+          </button>
+          <button type="button" class="te-pad accent-red" id="btn-shatter">
+            <span>shatter crystal</span>
+            <span class="te-pad-sub">s</span>
+          </button>
+          <button type="button" class="te-pad" id="btn-reset">
+            <span>reset bench</span>
+            <span class="te-pad-sub">r</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="te-block">
+        <div class="te-block-title">
+          <span>04 · striker &amp; tabletop</span>
+          <span class="te-block-tag">hertzian E*</span>
+        </div>
+        <div class="te-btn-grid" id="striker-buttons" role="group" aria-label="Striker material" style="margin-bottom:8px">
+          <button type="button" class="te-pad" data-striker="steel" aria-pressed="true"><span><span class="te-dot dot-blue"></span>steel rod</span></button>
+          <button type="button" class="te-pad" data-striker="oak" aria-pressed="false"><span><span class="te-dot dot-green"></span>oak mallet</span></button>
+          <button type="button" class="te-pad" data-striker="glass" aria-pressed="false"><span><span class="te-dot dot-orange"></span>glass marble</span></button>
+          <button type="button" class="te-pad" data-striker="felt" aria-pressed="false"><span><span class="te-dot dot-black"></span>felt hammer</span></button>
+        </div>
+        <div class="te-btn-grid" id="table-buttons" role="group" aria-label="Tabletop material">
+          <button type="button" class="te-pad" data-table="table_oak" aria-pressed="true"><span>oak table</span></button>
+          <button type="button" class="te-pad" data-table="table_marble" aria-pressed="false"><span>honed marble</span></button>
+          <button type="button" class="te-pad" data-table="table_steel" aria-pressed="false"><span>steel sheet</span></button>
+          <button type="button" class="te-pad" data-table="table_glass" aria-pressed="false"><span>glass table</span></button>
+        </div>
+      </div>
+
+      <div class="te-block">
+        <div class="te-block-title">
+          <span>05 · acoustic engine</span>
+          <span class="te-block-tag">ablation</span>
+        </div>
+        <div class="te-toggles" style="margin-bottom:10px">
+          <button type="button" class="te-chip" id="tog-neural" aria-pressed="true">neural calibrator</button>
+          <button type="button" class="te-chip" id="tog-pan" aria-pressed="true">pan + hertzian</button>
+          <button type="button" class="te-chip" id="tog-modes" aria-pressed="false">mode heatmap</button>
+        </div>
+        <div class="te-faders">
+          <label class="te-fader">
+            <span class="te-fader-head"><span>strike velocity</span><output id="vel-out">1.4 m/s</output></span>
+            <input type="range" id="strike-vel" min="0.2" max="3.5" step="0.05" value="1.4">
+          </label>
+          <label class="te-fader">
+            <span class="te-fader-head"><span>studio room ambience</span><output id="room-out">24%</output></span>
+            <input type="range" id="room-mix" min="0" max="0.65" step="0.01" value="0.24">
+          </label>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Real Recording vs. Live Simulation (RealImpact) -->
+  <section class="te-section" id="real-vs-sim" aria-labelledby="ab-title">
+    <div class="te-section-head">
+      <div>
+        <h2 id="ab-title">real vs. simulated · realimpact</h2>
+      </div>
+      <p>
+        pure linear fem sounds overly clean. we trained a neural real-to-sim acoustic calibrator on real anechoic recordings from stanford’s
+        <strong>RealImpact</strong> dataset (glass goblet, cast iron skillet, turned wood mug, glazed ceramic mug) to predict real-world
+        frequency-dependent damping Q(f), spatial radiation, and broadband contact transients. compare held-out real strikes directly against live synthesis.
+      </p>
+    </div>
+
+    <div class="ab-grid" id="ab-cards"></div>
+
+    <div class="ab-blind-row">
+      <div>
+        <strong style="font-weight:500;text-transform:lowercase">blind a/b test ·</strong>
+        <span id="blind-status" class="ab-blind-status">click play to hear either a real stanford microphone recording or our live modal + neural synth.</span>
+      </div>
+      <div class="ab-blind-controls">
+        <button type="button" class="te-pad accent-black" id="blind-play" style="width:auto;padding:0 16px">play mystery hit</button>
+        <button type="button" class="te-pad" id="blind-real" style="width:auto;padding:0 14px" disabled>real recording</button>
+        <button type="button" class="te-pad" id="blind-sim" style="width:auto;padding:0 14px" disabled>live simulation</button>
+        <span id="blind-score" class="ab-blind-status">0 / 0</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Technical Specifications & Architecture -->
+  <section class="te-section" aria-labelledby="how-title">
+    <div class="te-section-head">
+      <h2 id="how-title">how it works · technical specs</h2>
+      <p>every sound you hear on the bench is computed sample-by-sample at 48 khz from 3d elasticity physics, hertzian contact mechanics, and a neural real-to-sim calibrator — zero foley recordings.</p>
+    </div>
+
+    <div class="te-spec-grid">
+      <div class="te-spec-col">
+        <h3>1 · 3d volumetric &amp; composite fem</h3>
+        <p>
+          each object is meshed into thousands of 3d tetrahedra and solved for its generalized elastic eigenmodes
+          Ku = λMu. white oak uses a full 6×6 orthotropic stiffness tensor (stiff along the grain, compliant across it).
+          multi-material composites — the oak-and-steel hammer and crystal-and-brass goblet — assign different elastic tensors
+          per tetrahedron and weight each mode’s damping by exact per-element strain energy, so striking steel rings metallic
+          while striking oak thuds warmly in one coupled object.
+        </p>
+      </div>
+      <div class="te-spec-col">
+        <h3>2 · hertzian contact, pan &amp; scraping</h3>
+        <p>
+          collisions aren’t Dirac spikes. each contact computes a material-pair Hertzian pulse duration τ<sub>c</sub> from
+          effective modulus E* and impact speed v<sub>n</sub>, paired with Precomputed Acceleration Noise (PAN) dipole clicks
+          for small stiff bodies. sliding and rolling contacts feed a velocity-scaled micro-roughness heightfield directly into
+          both bodies’ modal banks at 48 khz; circling the crystal glass rim triggers self-excited Helmholtz stick-slip singing.
+        </p>
+      </div>
+      <div class="te-spec-col">
+        <h3>3 · neural real-to-sim &amp; 22-shard fracture</h3>
+        <p>
+          trained on a GPU with multi-resolution STFT and decay-envelope losses against Stanford’s RealImpact anechoic recordings,
+          a lightweight neural calibrator predicts realistic Q(f) damping corrections, Far-Field Acoustic Transfer (FFAT) gains,
+          and 3-band contact transient envelopes. when crystal impact impulse exceeds fracture threshold, MuJoCo releases 22
+          Voronoi 3d glass shards — each solved with its own 3d glass FEM modes — with elastic stress-release ringing.
+        </p>
+      </div>
+    </div>
+
+    <table class="te-table" id="spec-table">
+      <thead>
+        <tr>
+          <th>object</th>
+          <th>material tensor</th>
+          <th class="num">tets</th>
+          <th class="num">modes</th>
+          <th class="num">fundamental</th>
+          <th class="num">mass</th>
+        </tr>
+      </thead>
+      <tbody id="spec-tbody"></tbody>
+    </table>
+  </section>
+
+  <footer class="te-footer">
+    <span>references: O’Brien et al. (SIGGRAPH 2002) · Chadwick et al. <em>Harmonic Shells</em> (2009) · Zheng &amp; James <em>Fracture Sound</em> (2010) · Chadwick et al. <em>PAN</em> (2012) · Wang &amp; James <em>KleinPAT</em> (2019) · Clarke et al. <em>RealImpact</em> (2023) · Diaz et al. (2023) · Jin et al. <em>DiffSound</em> (2024).</span>
+    <span><a href="../index.html">elichen.github.io</a></span>
+  </footer>
+</body>
+</html>
