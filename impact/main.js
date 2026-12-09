@@ -177,14 +177,16 @@ function drawSpectrum() {
 
 // ---- Load all Colab-generated FEM + RealImpact neural assets ----
 
+const MODEL_BASE = 'https://huggingface.co/elichen77/personal-site-models/resolve/1ba04790c63b9e634fef5680fab4eb2c2bf874be/impact/model/';
+
 async function loadAllAssets() {
   const [femMeta, femBin, calMeta, calBin, refMeta, refBin] = await Promise.all([
-    fetch('./model/objects_fem.json').then((r) => r.json()),
-    fetch('./model/objects_fem.bin').then((r) => r.arrayBuffer()),
-    fetch('./model/calibrator.json').then((r) => r.json()),
-    fetch('./model/calibrator.bin').then((r) => r.arrayBuffer()),
-    fetch('./model/real_refs.json').then((r) => r.json()),
-    fetch('./model/real_refs.bin').then((r) => r.arrayBuffer()),
+    fetch(`${MODEL_BASE}objects_fem.json`).then((r) => r.json()),
+    fetch(`${MODEL_BASE}objects_fem.bin`).then((r) => r.arrayBuffer()),
+    fetch(`${MODEL_BASE}calibrator.json`).then((r) => r.json()),
+    fetch(`${MODEL_BASE}calibrator.bin`).then((r) => r.arrayBuffer()),
+    fetch(`${MODEL_BASE}real_refs.json`).then((r) => r.json()),
+    fetch(`${MODEL_BASE}real_refs.bin`).then((r) => r.arrayBuffer()),
   ]);
 
   const fem = unpackFem(femMeta, femBin);

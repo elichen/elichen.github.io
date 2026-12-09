@@ -36,6 +36,12 @@ concept-steering/model/
 /grand-prix/model/policy.json
 /grand-prix/model/tracks.json
 /grand-prix/model/tracks/*.bin
+/impact/model/calibrator.bin
+/impact/model/calibrator.json
+/impact/model/objects_fem.bin
+/impact/model/objects_fem.json
+/impact/model/real_refs.bin
+/impact/model/real_refs.json
 /kempe/data/index.bin.gz
 /kempe/data/index.json
 /kempe/data/ranker.json
