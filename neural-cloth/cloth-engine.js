@@ -292,7 +292,7 @@ export class ClothEngine {
       vfPos: mk(n * 16),
       vfList: mk(n * VF_K * 8),
       vfDelta: mk(n * 16),
-      vfTouched: mk(n * 4),
+      vfTouched: mk(n * 4, S | CS),
       nodeGeom: mk(n * 2 * 16),
       nodeFeats: mk(n * this.nodeIn * 4),
       scene: mk(64, GPUBufferUsage.UNIFORM | CD),
@@ -1126,9 +1126,11 @@ fn closestPointOnTri(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> ClosestTri {
 @group(0) @binding(3) var<storage, read> triLo: array<vec4f>;
 @group(0) @binding(4) var<storage, read> triHi: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> vfList: array<vec2u>;
+@group(0) @binding(6) var<storage, read> rest: array<vec2f>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   let v = id.x;
   if (v >= N) { return; }
+  let rv = rest[v];
   let h0 = st.head * N;
   let h1 = nextSlot(st.head) * N;
   let x0v = pos[h0 + v].xyz;
@@ -1146,6 +1148,10 @@ fn closestPointOnTri(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> ClosestTri {
     let b = tris[3u * ti + 1u];
     let c = tris[3u * ti + 2u];
     if (v == a || v == b || v == c) { continue; }
+    let da = rest[a] - rv;
+    let db = rest[b] - rv;
+    let dc = rest[c] - rv;
+    if (dot(da, da) <= VF_EX2 || dot(db, db) <= VF_EX2 || dot(dc, dc) <= VF_EX2) { continue; }
     let x0a = pos[h0 + a].xyz; let x0b = pos[h0 + b].xyz; let x0c = pos[h0 + c].xyz;
     let nf0 = cross(x0b - x0a, x0c - x0a);
     let l0 = length(nf0);
@@ -1384,7 +1390,7 @@ fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
       ['decode', this.srcDecode(), [this.W, lv[0].v, b.pos, b.st, b.kin, b.held, b.obs, b.acc]],
       ['vfInit', this.srcVfInit(), [b.pos, b.st, b.vfPos, b.vfTouched]],
       ['vfBounds', this.srcVfBounds(), [b.pos, b.st, b.tris, b.triLo, b.triHi]],
-      ['vfDetect', this.srcVfDetect(), [b.pos, b.st, b.tris, b.triLo, b.triHi, b.vfList]],
+      ['vfDetect', this.srcVfDetect(), [b.pos, b.st, b.tris, b.triLo, b.triHi, b.vfList, b.rest]],
       ['vfZero', this.srcVfZero(), [b.vfDelta]],
       ['vfSolve', this.srcVfSolve(), [b.vfPos, b.tris, b.held, b.vfList, b.vfDelta]],
       ['vfApply', this.srcVfApply(), [b.vfPos, b.vfDelta, b.kin, b.held, b.obs, b.vfTouched]],

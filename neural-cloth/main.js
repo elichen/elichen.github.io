@@ -1,7 +1,7 @@
 import { ClothEngine } from './cloth-engine.js';
 import { ClothRenderer, PALETTE, sub, add, scale, dot, cross, norm } from './cloth-render.js';
 
-const HF_MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f83dcc2b1e27bda7a2b0ac442d1a9caa7a005842/neural-cloth/';
+const HF_MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/0c0da54bd57d7d507a1bb49dfe3545783acf78e6/neural-cloth/';
 const MODEL_FILES = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? './' : HF_MODEL_FILES;
 
 const $ = (id) => document.getElementById(id);
