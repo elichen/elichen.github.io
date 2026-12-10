@@ -17,15 +17,13 @@
       <span class="badge">NES 8-BIT EDITION</span>
       <div class="toggles">
         <button id="btn-steer" class="ctrl-btn" title="Switch steering mode (C)">STEER: RC</button>
-        <button id="btn-crt" class="ctrl-btn active" title="Toggle CRT scanlines (V)">CRT: ON</button>
         <button id="btn-mute" class="ctrl-btn" title="Toggle audio (M)">SFX: ON</button>
       </div>
     </header>
 
     <main class="screen-bezel">
-      <div class="screen-wrap crt-on" id="screen-wrap">
+      <div class="screen-wrap" id="screen-wrap">
         <canvas id="game" width="480" height="360"></canvas>
-        <div class="crt-overlay" aria-hidden="true"></div>
       </div>
     </main>
 

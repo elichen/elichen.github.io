@@ -182,9 +182,7 @@
 
       // Top bar buttons
       const btnSteer = document.getElementById('btn-steer');
-      const btnCrt = document.getElementById('btn-crt');
       const btnMute = document.getElementById('btn-mute');
-      const screenWrap = document.getElementById('screen-wrap');
 
       const syncSteerBtn = () => {
         btnSteer.textContent = this.steerMode === 'rc' ? 'STEER: RC' : 'STEER: DIR';
@@ -197,13 +195,6 @@
         syncSteerBtn();
         this.audio.playMenuSelect();
         btnSteer.blur();
-      });
-
-      btnCrt.addEventListener('click', () => {
-        const on = screenWrap.classList.toggle('crt-on');
-        btnCrt.textContent = on ? 'CRT: ON' : 'CRT: OFF';
-        btnCrt.classList.toggle('active', on);
-        btnCrt.blur();
       });
 
       btnMute.addEventListener('click', () => {
@@ -257,14 +248,6 @@
         const btnMute = document.getElementById('btn-mute');
         btnMute.textContent = muted ? 'SFX: OFF' : 'SFX: ON';
         btnMute.classList.toggle('active', !muted);
-        return;
-      }
-      if (code === 'KeyV') {
-        const screenWrap = document.getElementById('screen-wrap');
-        const btnCrt = document.getElementById('btn-crt');
-        const on = screenWrap.classList.toggle('crt-on');
-        btnCrt.textContent = on ? 'CRT: ON' : 'CRT: OFF';
-        btnCrt.classList.toggle('active', on);
         return;
       }
       if (code === 'KeyC') {
