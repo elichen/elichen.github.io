@@ -1,44 +1,13 @@
-// Three.js view of the plate, the drawing and the machine.
-//
-// Drawing coordinates (x, y) live on the plate at world (x, 0, -y). Bars that
-// share a pin or cross during the cycle get different levels; geared cranks are
-// driven from the motor shaft by timing belts (crossed for reverse ratios).
-
+// The mechanism lives in the x/z plane with a separate height for each
+// crossing bar. Positive drawing y points toward negative world z.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Machine, thetaGrid, toWorld } from './mech.js';
-
-export const PALETTE = {
-  plate: 0x2e2e2c,      // Braun anthracite
-  panel: 0x1a1a18,      // warm black
-  bar: 0x8a8a87,        // Braun grey
-  barHi: 0xc5c3be,      // pebble
-  pin: 0xf0ede5,        // Braun white
-  anchor: 0x1a1a18,
-  gear: 0xaab7bf,       // DR01 blue
-  ink: 0xd4b018,        // function yellow
-  ghost: 0xbfb1a8,      // DR01 grey
-};
+import { Machine, T_SIM, thetaGrid, toWorld } from './mech.js';
+import { DrawingBoard } from './board.js';
+import { Hardware, illuminate } from './hardware.js';
 
 const W = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
-
-function dotTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  const g = c.getContext('2d');
-  g.fillStyle = '#2e2e2c';
-  g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#383835';
-  g.beginPath();
-  g.arc(32, 32, 5, 0, Math.PI * 2);
-  g.fill();
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
+const turn = 2 * Math.PI;
 
 // A flat ribbon along a 2D polyline, lying on the plate at height h. Optional
 // per-point alpha makes a fading ink tail.
@@ -70,11 +39,28 @@ class Ribbon {
     this.set([], 0);
   }
 
+  addDashes() {
+    this.distance = new THREE.BufferAttribute(new Float32Array(this.max * 2), 1);
+    this.geo.setAttribute('alongPath', this.distance);
+    this.period = { value: 0 };
+    this.mat.onBeforeCompile = shader => {
+      shader.uniforms.period = this.period;
+      shader.vertexShader = 'attribute float alongPath; varying float arc;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n arc = alongPath;');
+      shader.fragmentShader = 'varying float arc; uniform float period;\n' +
+        shader.fragmentShader.replace('#include <opaque_fragment>', `
+          if (period > 0. && fract(arc / period) > .58) discard;
+          #include <opaque_fragment>
+        `);
+    };
+  }
+
   // pts: flat [x0, y0, x1, y1, ...] in drawing coordinates.
   set(pts, width, closed = false, alpha = null) {
     let n = Math.min(pts.length / 2, this.max - (closed ? 1 : 0));
     const P = this.pos;
     const count = closed && n > 2 ? n + 1 : n;
+    let distance = 0;
     for (let k = 0; k < count; k++) {
       const i = k % n;
       const ip = closed ? (i - 1 + n) % n : Math.max(0, i - 1);
@@ -84,6 +70,11 @@ class Ribbon {
       tx /= tl; ty /= tl;
       const nx = -ty * width / 2, ny = tx * width / 2;
       const x = pts[2 * i], y = pts[2 * i + 1];
+      if (this.distance) {
+        if (k) distance += Math.hypot(x - pts[ip * 2], y - pts[ip * 2 + 1]);
+        this.distance.setX(2 * k, distance);
+        this.distance.setX(2 * k + 1, distance);
+      }
       P.set([x + nx, this.h, -(y + ny), x - nx, this.h, -(y - ny)], 6 * k);
       if (this.col) {
         const a = alpha ? alpha[i] : 1;
@@ -92,6 +83,7 @@ class Ribbon {
     }
     this.geo.setDrawRange(0, Math.max(0, count - 1) * 6);
     this.geo.attributes.position.needsUpdate = true;
+    if (this.distance) this.distance.needsUpdate = true;
     if (this.col) this.geo.attributes.color.needsUpdate = true;
   }
 }
@@ -133,268 +125,299 @@ function beltPath(c1, r1, c2, r2, crossed) {
     }
   };
   arc(c1, r1, a1p, a1m, 1);                          // round the far side of pulley 1
-  arc(c2, r2, a1m + Math.PI, a1p + Math.PI, 1);      // cross over, round pulley 2
+  arc(c2, r2, a1m + Math.PI, a1p + Math.PI, -1);     // cross over, round pulley 2
   return out;
 }
 
 export class MachineView {
-  constructor(canvas) {
+  constructor(canvas, frameArea) {
     this.canvas = canvas;
-    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true }));
-    r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    r.shadowMap.enabled = true;
-    r.shadowMap.type = THREE.PCFSoftShadowMap;
-    r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 1.0;
-    const scene = (this.scene = new THREE.Scene());
-    scene.background = new THREE.Color(PALETTE.plate);
-    scene.fog = new THREE.Fog(PALETTE.plate, 30, 90);
-    const pmrem = new THREE.PMREMGenerator(r);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.55;
-
-    this.camera = new THREE.PerspectiveCamera(30, 1, 0.05, 2000);
-    this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
-    this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
-    this.controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
-    this.controls.maxPolarAngle = Math.PI * 0.46;
-    this.controls.minDistance = 1;
-    this.controls.maxDistance = 400;
-
-    scene.add(new THREE.HemisphereLight(0xf0ede5, 0x1a1a18, 0.9));
-    const sun = (this.sun = new THREE.DirectionalLight(0xfff8ee, 2.2));
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.02;
-    scene.add(sun, sun.target);
-
-    const tex = dotTexture();
-    this.plateTex = tex;
-    const plate = new THREE.Mesh(
-      new THREE.PlaneGeometry(1, 1),
-      // pushed back in depth so the ink and the drawing never z-fight with it
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: tex, roughness: 0.92, metalness: 0,
-        polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 8 }),
-    );
-    plate.rotation.x = -Math.PI / 2;
-    plate.scale.set(600, 600, 1);           // dots every 0.3 plate units
-    tex.repeat.set(2000, 2000);
-    plate.receiveShadow = true;
-    this.plate = plate;
-    scene.add(plate);
-
-    this.ghost = new Ribbon(4096, PALETTE.ghost, 0.55, 0.002);
-    this.inkFull = new Ribbon(801, PALETTE.ink, 0.5, 0.003);
-    this.ink = new Ribbon(801, PALETTE.ink, 1.0, 0.004, true);
-    scene.add(this.ghost.mesh, this.inkFull.mesh, this.ink.mesh);
-
-    this.mats = {
-      bar: new THREE.MeshStandardMaterial({ color: PALETTE.bar, metalness: 0.7, roughness: 0.38 }),
-      barHi: new THREE.MeshStandardMaterial({ color: PALETTE.barHi, metalness: 0.6, roughness: 0.32 }),
-      pin: new THREE.MeshStandardMaterial({ color: PALETTE.pin, metalness: 0.1, roughness: 0.5 }),
-      anchor: new THREE.MeshStandardMaterial({ color: PALETTE.anchor, metalness: 0.2, roughness: 0.7 }),
-      gear: new THREE.MeshStandardMaterial({ color: PALETTE.gear, metalness: 0.6, roughness: 0.35 }),
-      belt: new THREE.MeshStandardMaterial({ color: PALETTE.anchor, metalness: 0, roughness: 0.85, side: THREE.DoubleSide }),
-      ink: new THREE.MeshBasicMaterial({ color: PALETTE.ink }),
-    };
-    this.geo = {
-      box: new THREE.BoxGeometry(1, 1, 1),
-      cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 28),
-      cone: new THREE.ConeGeometry(0.5, 1, 20),
-    };
+    this.frameArea = frameArea;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.scene = new THREE.Scene();
+    this.sun = illuminate(this.scene, this.renderer);
+    this.board = new DrawingBoard(this.renderer, this.scene);
+    this.hardware = new Hardware();
     this.machineGroup = new THREE.Group();
-    scene.add(this.machineGroup);
+    this.scene.add(this.machineGroup);
+
+    this.camera = new THREE.OrthographicCamera(-8, 8, 8, -8, .01, 400);
+    this.camera.position.set(0, 10, 5);
+    const controls = this.controls = new OrbitControls(this.camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = .12;
+    controls.enablePan = false;
+    controls.minZoom = .4;
+    controls.maxZoom = 5;
+    controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
+    controls.maxPolarAngle = Math.PI * .415;
+    controls.addEventListener('start', () => { this.animation = null; this.orbiting = true; });
+    controls.addEventListener('end', () => { this.orbiting = false; });
+    controls.addEventListener('change', () => {
+      this.dirty = true;
+      if (this.view === 'plan' && this.orbiting && controls.getPolarAngle() > .01) {
+        this.view = 'angle';
+        this.onOrbit?.();
+      }
+    });
+
+    this.ghost = new Ribbon(8192, 0x596475, .85, 0);
+    this.ghost.addDashes();
+    this.inkFull = new Ribbon(801, 0xf24a31, .80, 0);
+    this.ink = new Ribbon(801, 0xe9331e, 1, 0, true);
+    this.ghost.mesh.renderOrder = 1;
+    this.ink.mesh.renderOrder = 3;
+    this.scene.add(this.ghost.mesh, this.inkFull.mesh, this.ink.mesh);
+    // A small pointer follows the real pen position in the unobstructed view.
+    this.tip = new THREE.Mesh(new THREE.CircleGeometry(1, 48), new THREE.MeshBasicMaterial({ color: 0xe9331e }));
+    this.tip.add(new THREE.Mesh(new THREE.RingGeometry(1, 1.32, 48), new THREE.MeshBasicMaterial({ color: 0xfffefb })));
+    this.tip.rotation.x = -Math.PI / 2;
+    this.tip.visible = false;
+    this.scene.add(this.tip);
     this.view = 'angle';
-    this.setHome(8);
-    this.resize();
-    new ResizeObserver(() => this.resize()).observe(canvas);
+    this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    this.ghostPts = [];
+    this.setHome(4.1);
+    const observer = new ResizeObserver(() => this.resize());
+    observer.observe(canvas);
+    observer.observe(frameArea);
+    canvas.addEventListener('webglcontextrestored', () => { this.dirty = this.poseDirty = true; });
   }
 
   resize() {
-    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-    if (!w || !h) return;
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+    if (!width || !height) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (this.canvas.width !== Math.floor(width * dpr) || this.canvas.height !== Math.floor(height * dpr)) {
+      this.renderer.setDrawingBufferSize(width, height, dpr);
+    }
+    const rect = this.canvas.getBoundingClientRect();
+    const space = this.frameArea.getBoundingClientRect();
+    const x = space.x + space.width / 2 - rect.x, y = space.y + space.height / 2 - rect.y;
+    this.viewport = { width, height, x, y, w: Math.max(1, space.width), h: Math.max(1, space.height) };
+    this.project();
+    this.updateLines();
+    this.poseDirty = true;
   }
 
-  // Camera framing of a circle (cx, cy, radius) in drawing coordinates.
-  frameCircle(cx, cy, rad, view = this.view, instant = false) {
-    this.view = view;
-    const fov = (this.camera.fov * Math.PI) / 180;
-    const aspect = Math.max(0.5, this.camera.aspect);
-    const fit = rad / Math.sin(Math.min(fov / 2, Math.atan(Math.tan(fov / 2) * aspect)));
-    const dist = fit * 1.08;
-    const elev = view === 'plan' ? Math.PI / 2 - 1e-3 : (62 * Math.PI) / 180;
-    const az = view === 'plan' ? 0 : (-18 * Math.PI) / 180;
+  project() {
+    const { width, height, x, y, w, h } = this.viewport;
+    const { dx, dy, rad } = this.focus;
+    const scale = this.units = Math.max(dx / w, dy / h);
+    this.board.uniforms.spacing.value = scale * 24;
+    const camera = this.camera;
+    camera.left = -width * scale / 2;
+    camera.right = -camera.left;
+    camera.top = height * scale / 2;
+    camera.bottom = -camera.top;
+    camera.near = rad * .01;
+    camera.far = rad * 45;
+    camera.setViewOffset(width, height, width / 2 - x, height / 2 - y, width, height);
+    this.dirty = true;
+  }
+
+  pixelSize() { return this.units / this.camera.zoom; }
+
+  // The camera frames an entire revolution, not just the pose at the time of
+  // the switch. Project the sampled joint sweep onto the intended view axes.
+  fit(instant = false) {
+    if (!this.m || this.sketching) return this.setHome(4.1);
+    const { az, el } = this.orientation();
+    const c = Math.cos(az), s = Math.sin(az), v = Math.sin(el), h = Math.cos(el);
+    let l = Infinity, r = -Infinity, b = Infinity, t = -Infinity;
+    const include = (x, y, z) => {
+      const u = c * x + s * y, w = (-s * x + c * y) * v + h * z;
+      l = Math.min(l, u); r = Math.max(r, u);
+      b = Math.min(b, w); t = Math.max(t, w);
+    };
+    for (let i = 0; i < this.ghostPts.length; i += 2) include(this.ghostPts[i], this.ghostPts[i + 1], 0);
+    const T = this.curve.length / 2;
+    const trace = this.view === 'trace';
+    for (let j = trace ? this.m.tracer : 0; j < this.m.n; j++) {
+      for (let i = 0; i < T; i++) {
+        const k = 2 * (j * T + i);
+        const x = this.sweep[k], y = this.sweep[k + 1];
+        include(x, y, 0);
+        if (!trace) include(x, y, this.heights[j]);
+      }
+    }
+    const u = (l + r) / 2, w = (b + t) / (2 * v);
+    const padding = trace ? .18 * Math.max(r - l, t - b) : 2.6 * this.barW;
+    this.aim({
+      cx: c * u - s * w, cy: s * u + c * w,
+      dx: r - l + padding, dy: t - b + padding,
+      rad: Math.max(r - l, t - b) * .75 + padding,
+    }, instant);
+  }
+
+  orientation() {
+    return this.view !== 'angle'
+      ? { az: 0, el: Math.PI / 2 - .0001 }
+      : { az: -Math.PI / 20, el: Math.PI * .345 };
+  }
+
+  settleCamera() {
+    this.animation = null;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+  }
+
+  aim(focus, instant) {
+    const { cx, cy, rad } = focus;
+    const { az, el } = this.orientation();
+    const { controls, camera, sun } = this;
     const target = W(cx, cy);
-    const pos = new THREE.Vector3(
-      target.x + dist * Math.cos(elev) * Math.sin(az),
-      dist * Math.sin(elev),
-      target.z + dist * Math.cos(elev) * Math.cos(az),
-    );
-    this.anim = { from: this.camera.position.clone(), fromT: this.controls.target.clone(), to: pos, toT: target, t: instant ? 1 : 0 };
-    this.scene.fog.near = dist * 1.1;
-    this.scene.fog.far = dist * 2.6;
-    this.camera.near = Math.max(0.02, dist * 0.02);
-    this.camera.far = dist * 30;
-    this.camera.updateProjectionMatrix();
-    if (instant) { this.camera.position.copy(pos); this.controls.target.copy(target); }
-    // the shadow camera follows the framing
-    const sh = this.sun.shadow.camera;
-    sh.left = sh.bottom = -rad * 1.4;
-    sh.right = sh.top = rad * 1.4;
-    sh.near = 0.1;
-    sh.far = rad * 8;
-    sh.updateProjectionMatrix();
-    this.sun.position.set(target.x - rad * 1.2, rad * 3.5, target.z - rad * 0.8);
-    this.sun.target.position.copy(target);
-    this.focus = { cx, cy, rad };
+    const position = new THREE.Vector3().setFromSphericalCoords(rad * 8, Math.PI / 2 - el, az).add(target);
+    this.settleCamera();
+    if (!instant && !this.reduced.matches && this.focus) {
+      this.animation = {
+        elapsed: 0, from: camera.position.clone(), center: controls.target.clone(),
+        zoom: camera.zoom, focus: this.focus, target, position, next: focus,
+      };
+    } else {
+      this.focus = focus;
+      controls.target.copy(target);
+      camera.position.copy(position);
+      camera.zoom = 1;
+      this.resize();
+      controls.update();
+      camera.updateMatrixWorld();
+    }
+    sun.position.set(cx - rad * 1.9, 4 * rad, -cy - rad * 2.5);
+    sun.target.position.copy(target);
+    const shadow = sun.shadow.camera;
+    shadow.left = shadow.bottom = -rad * 1.15;
+    shadow.top = shadow.right = -shadow.left;
+    shadow.near = .01 * rad;
+    shadow.far = 9 * rad;
+    shadow.updateProjectionMatrix();
+    sun.shadow.normalBias = rad * .0018;
+    this.board.frame(cx, cy, rad, this.target?.scale || rad / 2);
+    this.poseDirty = true;
   }
 
-  setHome(rad) { this.frameCircle(0, 0, rad, this.view, true); }
-
+  setHome(rad) { this.aim({ cx: 0, cy: 0, rad, dx: 2 * rad, dy: 2 * rad }, true); }
   setView(view) {
-    const f = this.focus || { cx: 0, cy: 0, rad: 8 };
-    this.frameCircle(f.cx, f.cy, f.rad, view);
+    this.view = view;
+    this.controls.enableRotate = view !== 'trace';
+    this.machineGroup.visible = view !== 'trace' && !this.sketching;
+    this.tip.visible = view === 'trace' && !!this.m && !this.sketching;
+    this.fit();
   }
 
-  // Drawing coordinates under a client point, or null.
+  zoomBy(factor) {
+    this.animation = null;
+    this.camera.zoom = THREE.MathUtils.clamp(this.camera.zoom * factor, this.controls.minZoom, this.controls.maxZoom);
+    this.camera.updateProjectionMatrix();
+    this.dirty = true;
+  }
+
   pick(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const ndc = new THREE.Vector2(2 * (clientX - rect.left) / rect.width - 1, 1 - 2 * (clientY - rect.top) / rect.height);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this.camera);
-    const hit = new THREE.Vector3();
-    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit)) return null;
-    return [hit.x, -hit.z];
+    const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+    return hit ? [hit.x, -hit.z] : null;
   }
 
   setGhost(pts, closed) {
-    const f = this.focus || { rad: 8 };
     this.ghostPts = pts;
-    this.ghost.set(pts, Math.max(0.02, f.rad * 0.006), closed);
+    this.closed = closed;
+    this.updateLines();
+  }
+
+  updateLines() {
+    const scale = this.m && !this.sketching ? this.target.scale : this.units * 80;
+    this.ghost.set(this.ghostPts, this.units * (this.sketching ? 3.5 : 2.2), this.closed);
+    this.ghost.period.value = this.sketching ? 0 : this.units * 12;
+    if (this.curve) {
+      this.inkWidth = THREE.MathUtils.clamp(scale * .043, this.units * 3.6, this.units * 5.4);
+      this.inkFull.set(this.curve, this.inkWidth, true);
+      this.tip.scale.setScalar(this.units * 7);
+      this.poseDirty = true;
+    }
+    this.dirty = true;
+  }
+
+  setLayers(ink, drawing, sketching = false) {
+    this.machineGroup.visible = !sketching && this.view !== 'trace';
+    this.tip.visible = !sketching && !!this.m && this.view === 'trace';
+    this.sketching = sketching;
+    this.ghost.mesh.visible = drawing;
+    this.inkFull.mesh.visible = this.ink.mesh.visible = ink;
+    this.updateLines();
+    this.poseDirty = true;
   }
 
   clearMachine() {
-    for (const o of [...this.machineGroup.children]) this.machineGroup.remove(o);
-    this.m = null;
+    this.animation = null;
+    this.tip.visible = false;
+    for (const b of this.barMeshes || []) b.body.geometry.dispose();
+    for (const d of this.drives || []) d.belt.geometry.dispose();
+    this.machineGroup.clear();
+    this.barMeshes = this.drives = null;
+    this.m = this.curve = null;
     this.inkFull.set([], 0);
     this.ink.set([], 0);
+    this.poseDirty = true;
   }
 
-  // Build meshes for a machine. spec/P/placement come from the worker; target
-  // holds the drawing's mean and scale.
-  setMachine(spec, P, placement, target, drop = false) {
+  setMachine(spec, P, placement, target) {
     this.clearMachine();
-    this.dropT = drop ? 0 : 1;
-    const m = new Machine({ ...spec, pos: Float64Array.from(spec.pos) });
-    this.m = m;
+    const m = this.m = new Machine(spec);
+    this.tip.visible = this.view === 'trace';
     this.P = Float64Array.from(P);
     this.placement = placement;
     this.target = target;
     this.buf = new Float64Array(m.n * 2);
     this.theta1 = new Float64Array(1);
-    const s = target.scale;
-    const w = (this.barW = 0.075 * s), th = (this.barT = 0.05 * s), gap = 0.03 * s;
-    this.layers = this.assignLevels();
-    const nCranks = m.cranks.length;
-    const pulleyH = 0.06 * s, housingH = 0.07 * s;
-    this.housingH = housingH;
-    this.base = housingH + (nCranks - 1) * pulleyH * 1.4 + 0.04 * s;
-    const levelY = (L) => this.base + L * (th + gap) + th / 2;
-    this.levelY = levelY;
+    this.updateCurve();
 
-    // bars: body box + rounded ends
-    this.barMeshes = m.bars.map(([j1, j2], k) => {
-      const crank = m.kind[j2] === 1;
-      const mat = crank ? this.mats.barHi : this.mats.bar;
-      const body = new THREE.Mesh(this.geo.box, mat);
-      const e1 = new THREE.Mesh(this.geo.cyl, mat), e2 = new THREE.Mesh(this.geo.cyl, mat);
-      for (const o of [body, e1, e2]) { o.castShadow = true; o.receiveShadow = true; this.machineGroup.add(o); }
-      e1.scale.set(w, th, w);
-      e2.scale.set(w, th, w);
-      return { j1, j2, body, e1, e2, y: levelY(this.layers[k]) };
+    const hardware = this.hardware, group = this.machineGroup;
+    const w = this.barW = THREE.MathUtils.clamp(this.sweepSize * .034, target.scale * .085, target.scale * .20);
+    const layer = this.assignLevels();
+    const levelY = i => (1.15 + (m.cranks.length - 1) * .55 + i * .53) * w;
+    const low = new Array(m.n).fill(Infinity), high = new Array(m.n).fill(-Infinity);
+    this.barMeshes = m.bars.map(([a, b], index) => {
+      const y = levelY(layer[index]);
+      for (const j of [a, b]) {
+        low[j] = Math.min(low[j], y - .175 * w);
+        high[j] = Math.max(high[j], y + .175 * w);
+      }
+      return { a, b, y, body: hardware.bar(group, m.kind[b] === 1, y) };
     });
-
-    // pins at every joint spanning its bars; posts under fixed pivots
-    const lo = new Array(m.n).fill(Infinity), hi = new Array(m.n).fill(-Infinity);
-    m.bars.forEach(([j1, j2], k) => {
-      for (const j of [j1, j2]) { lo[j] = Math.min(lo[j], this.layers[k]); hi[j] = Math.max(hi[j], this.layers[k]); }
-    });
+    this.resizeBars();
+    this.heights = high.map(h => Number.isFinite(h) ? h + .8 * w : 0);
     this.pins = [];
     for (let j = 0; j < m.n; j++) {
-      if (hi[j] < 0) continue;
-      const ground = m.kind[j] === 0;
-      const y0 = ground ? 0 : levelY(lo[j]) - th / 2;
-      const y1 = levelY(hi[j]) + th / 2 + 0.01 * s;
-      const pin = new THREE.Mesh(this.geo.cyl, ground ? this.mats.anchor : this.mats.pin);
-      pin.scale.set(ground ? w * 0.55 : w * 0.32, y1 - y0, ground ? w * 0.55 : w * 0.32);
-      const cap = new THREE.Mesh(this.geo.cyl, this.mats.pin);
-      cap.scale.set(w * 0.46, 0.012 * s, w * 0.46);
-      pin.castShadow = cap.castShadow = true;
-      this.machineGroup.add(pin, cap);
-      const item = { j, pin, cap, y0, y1 };
-      if (ground) {
-        const flange = new THREE.Mesh(this.geo.cyl, this.mats.anchor);
-        flange.scale.set(w * 1.6, 0.03 * s, w * 1.6);
-        flange.receiveShadow = true;
-        this.machineGroup.add(flange);
-        item.flange = flange;
-      }
-      this.pins.push(item);
+      if (!Number.isFinite(high[j])) continue;
+      const fixed = m.kind[j] === 0;
+      const pin = hardware.joint(group, j, w, fixed ? 0 : low[j], high[j], fixed, j === m.tracer);
+      this.pins.push({ j, pin });
     }
-
-    // the pen: a stylus from the last joint down to the plate
-    const pen = m.tracer;
-    const stylus = new THREE.Mesh(this.geo.cyl, this.mats.barHi);
-    const penY = levelY(lo[pen]) - th / 2;
-    stylus.scale.set(w * 0.22, penY, w * 0.22);
-    const tip = new THREE.Mesh(this.geo.cone, this.mats.ink);
-    tip.scale.set(w * 0.5, w * 0.9, w * 0.5);
-    tip.rotation.x = Math.PI;
-    stylus.castShadow = true;
-    this.machineGroup.add(stylus, tip);
-    this.pen = { stylus, tip, penY };
-
-    // motor housing and belt drives for geared cranks
-    const motorPiv = m.a[m.cranks[0]];
-    const housing = new THREE.Mesh(this.geo.cyl, this.mats.anchor);
-    housing.scale.set(w * 3.2, housingH, w * 3.2);
-    housing.castShadow = true;
-    this.machineGroup.add(housing);
-    this.motor = { housing, piv: motorPiv };
-    this.drives = m.cranks.slice(1).map((c, k) => {
-      const g = m.gear[c];
-      const rBig = 0.14 * s;
-      const r1 = Math.abs(g) >= 1 ? rBig : rBig * Math.abs(g);
-      const r2 = r1 / Math.abs(g);
-      const y = housingH + pulleyH * (1.4 * k + 0.7);
-      const p1 = new THREE.Mesh(this.geo.cyl, this.mats.gear);
-      const p2 = new THREE.Mesh(this.geo.cyl, this.mats.gear);
-      p1.scale.set(2 * r1, pulleyH, 2 * r1);
-      p2.scale.set(2 * r2, pulleyH, 2 * r2);
-      const mk1 = new THREE.Mesh(this.geo.box, this.mats.anchor);
-      const mk2 = new THREE.Mesh(this.geo.box, this.mats.anchor);
-      mk1.scale.set(r1 * 1.6, pulleyH * 1.05, r1 * 0.18);
-      mk2.scale.set(r2 * 1.6, pulleyH * 1.05, r2 * 0.25);
-      for (const o of [p1, p2, mk1, mk2]) { o.castShadow = true; this.machineGroup.add(o); }
-      const belt = new THREE.Mesh(new THREE.BufferGeometry(), this.mats.belt);
-      belt.castShadow = true;
-      this.machineGroup.add(belt);
-      return { c, g, r1, r2, y, p1, p2, mk1, mk2, belt, h: pulleyH * 0.7 };
+    const pivot = m.a[m.cranks[0]];
+    this.motor = { pivot, housing: hardware.disc(group, 2.42 * w, .35 * w, .18 * w, hardware.graphite) };
+    this.drives = m.cranks.slice(1).map((c, i) => {
+      const gear = m.gear[c];
+      const r1 = 1.2 * w, r2 = r1 / Math.abs(gear);
+      const y = w * (.65 + i * .56);
+      const p1 = hardware.pulley(group, r1, .41 * w, y);
+      const p2 = hardware.pulley(group, r2, .41 * w, y);
+      const belt = hardware.part(group, new THREE.BufferGeometry(), hardware.rubber);
+      return { c, g: gear, r1, r2, y, p1, p2, belt, h: .30 * w };
     });
-    this.updateCurve();
   }
 
   // Levels for bars: bars that share a joint, or cross at some crank angle,
   // must sit at different heights. Greedy colouring, cranks first.
   assignLevels() {
-    const m = this.m, T = 48, th = thetaGrid(T);
-    const buf = new Float64Array(m.n * T * 2);
-    m.simulate(this.P, th, buf);
+    const m = this.m, T = this.curve.length / 2, buf = this.sweep;
     const at = (j, t) => [buf[2 * (j * T + t)], buf[2 * (j * T + t) + 1]];
     const inter = (p1, p2, p3, p4) => {
       const d = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -419,117 +442,140 @@ export class MachineView {
     return level;
   }
 
-  // Refinement moved the design: keep the meshes, change the numbers.
+  resizeBars() {
+    // Use the placed joints so the bars pick up the solver's full similarity
+    // transform, including the scale of the complex alignment coefficient.
+    const stride = this.curve.length, points = this.sweep;
+    for (const { a, b, body } of this.barMeshes) {
+      const i = a * stride, j = b * stride;
+      const length = Math.hypot(points[i] - points[j], points[i + 1] - points[j + 1]);
+      this.hardware.resizeBar(body, length, this.barW);
+    }
+  }
+
   updateDesign(P, placement) {
-    if (!this.m) return;
-    this.P = Float64Array.from(P);
+    this.P.set(P);
     this.placement = placement;
     this.updateCurve();
+    this.resizeBars();
+    for (const d of this.drives) d.key = null;
   }
 
   updateCurve() {
-    const m = this.m, T = 400, th = thetaGrid(T);
-    const buf = new Float64Array(m.n * T * 2);
-    if (m.simulate(this.P, th, buf) < 0) return;
-    const pts = new Float64Array(2 * T), base = 2 * m.tracer * T;
-    for (let t = 0; t < T; t++) {
-      const [x, y] = toWorld(this.placement, this.target, buf[base + 2 * t], buf[base + 2 * t + 1]);
-      pts[2 * t] = x; pts[2 * t + 1] = y;
+    const m = this.m;
+    // A search candidate is validated at T_SIM samples. Prefer a smoother
+    // trace, but never show a partially solved sweep at a near-locking angle.
+    let T = 2 * T_SIM;
+    let buf = new Float64Array(m.n * T * 2);
+    if (m.simulate(this.P, thetaGrid(T), buf) < 0) {
+      T = T_SIM;
+      buf = buf.subarray(0, m.n * T * 2);
+      m.simulate(this.P, thetaGrid(T), buf);
     }
-    this.curve = pts;
-    this.inkFull.set(pts, this.target.scale * 0.022, true);
+    this.sweep = buf;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < buf.length; i += 2) {
+      const [x, y] = toWorld(this.placement, this.target, buf[i], buf[i + 1]);
+      buf[i] = x; buf[i + 1] = y;
+      x0 = Math.min(x, x0); x1 = Math.max(x, x1);
+      y0 = Math.min(y, y0); y1 = Math.max(y, y1);
+    }
+    this.sweepSize = Math.max(x1 - x0, y1 - y0);
+    this.curve = buf.subarray(2 * m.tracer * T);
+    this.tail = new Float64Array(2 * (T + 1));
+    this.fade = Float32Array.from({ length: T + 1 }, (_, k) => (k / T) ** 1.5);
+    this.updateLines();
+    this.poseDirty = true;
   }
 
-  // Pose the machine at crank angle theta.
-  frame(theta) {
-    const m = this.m;
-    if (this.dropT < 1) {   // a new machine settles onto the plate
-      this.dropT = Math.min(1, this.dropT + 0.05);
-      const e = 1 - Math.pow(1 - this.dropT, 3);
-      this.machineGroup.position.y = (1 - e) * (this.target ? this.target.scale * 1.5 : 1);
-    } else this.machineGroup.position.y = 0;
-    if (m) {
-      this.theta1[0] = theta;
-      if (m.simulate(this.P, this.theta1, this.buf) >= 0) this.pose(theta);
-    }
-    if (this.anim && this.anim.t < 1) {
-      const a = this.anim;
-      a.t = Math.min(1, a.t + 0.045);
-      const e = 1 - Math.pow(1 - a.t, 3);
-      this.camera.position.lerpVectors(a.from, a.to, e);
-      this.controls.target.lerpVectors(a.fromT, a.toT, e);
+  frame(theta, dt = 1 / 60) {
+    if (this.animation) {
+      const a = this.animation;
+      a.elapsed += dt;
+      const t = 1 - (1 - Math.min(1, a.elapsed / .34)) ** 3;
+      this.controls.target.lerpVectors(a.center, a.target, t);
+      this.camera.position.lerpVectors(a.from, a.position, t);
+      this.camera.zoom = THREE.MathUtils.lerp(a.zoom, 1, t);
+      this.focus = { ...a.next };
+      for (const key of ['dx', 'dy', 'rad']) this.focus[key] = THREE.MathUtils.lerp(a.focus[key], a.next[key], t);
+      this.project();
+      this.updateLines();
+      if (t === 1) this.animation = null;
     }
     this.controls.update();
+    if (this.m && !this.sketching && (this.poseDirty || theta !== this.lastTheta)) {
+      this.theta1[0] = theta;
+      if (this.m.simulate(this.P, this.theta1, this.buf) >= 0) this.pose(theta);
+      this.lastTheta = theta;
+      this.poseDirty = true;
+    }
+    if (!this.dirty && !this.poseDirty) return;
+    if (this.poseDirty) {
+      const hardware = !!this.m && this.machineGroup.visible;
+      this.board.shade(hardware);
+      this.renderer.shadowMap.needsUpdate = hardware;
+    }
     this.renderer.render(this.scene, this.camera);
+    this.poseDirty = this.dirty = false;
   }
 
   pose(theta) {
-    const m = this.m, s = this.target.scale;
-    const J = new Array(m.n);
-    for (let j = 0; j < m.n; j++) J[j] = toWorld(this.placement, this.target, this.buf[2 * j], this.buf[2 * j + 1]);
-    for (const b of this.barMeshes) {
-      const [x1, y1] = J[b.j1], [x2, y2] = J[b.j2];
-      const L = Math.hypot(x2 - x1, y2 - y1);
-      b.body.position.copy(W((x1 + x2) / 2, (y1 + y2) / 2, b.y));
-      b.body.rotation.set(0, Math.atan2(y2 - y1, x2 - x1), 0);
-      b.body.scale.set(Math.max(1e-4, L), this.barT, this.barW);
-      b.e1.position.copy(W(x1, y1, b.y));
-      b.e2.position.copy(W(x2, y2, b.y));
+    const { m, buf } = this;
+    const joints = [];
+    for (let i = 0; i < m.n; i++) joints.push(toWorld(this.placement, this.target, buf[2 * i], buf[2 * i + 1]));
+    const [x, y] = joints[m.tracer];
+    this.tip.position.set(x, this.units, -y);
+    // The moving end of the red trace sits exactly beneath the stylus.
+    const n = this.curve.length / 2;
+    const k = Math.floor(theta / turn * n) % n;
+    this.tail.set(this.curve.subarray(k * 2));
+    this.tail.set(this.curve.subarray(0, k * 2), 2 * (n - k));
+    this.tail.set(joints[m.tracer], 2 * n);
+    this.ink.set(this.tail, this.inkWidth * 1.17, false, this.fade);
+    if (!this.machineGroup.visible) return;
+    const angle = (a, b) => Math.atan2(joints[b][1] - joints[a][1], joints[b][0] - joints[a][0]);
+    for (const bar of this.barMeshes) {
+      const [x, y] = joints[bar.a];
+      bar.body.position.set(x, bar.y, -y);
+      bar.body.rotation.y = angle(bar.a, bar.b);
     }
-    for (const p of this.pins) {
-      const [x, y] = J[p.j];
-      p.pin.position.copy(W(x, y, (p.y0 + p.y1) / 2));
-      p.cap.position.copy(W(x, y, p.y1));
-      if (p.flange) p.flange.position.copy(W(x, y, 0.015 * s));
-    }
-    const [px, py] = J[m.tracer];
-    this.pen.stylus.position.copy(W(px, py, this.pen.penY / 2));
-    this.pen.tip.position.copy(W(px, py, this.barW * 0.45));
-    const [mx, my] = J[this.motor.piv];
-    this.motor.housing.position.copy(W(mx, my, this.housingH / 2));
-    // the motor crank's angle in world, for pulley spokes
-    const c0 = m.cranks[0];
-    const motorAng = Math.atan2(J[c0][1] - my, J[c0][0] - mx);
-    for (const d of this.drives) {
-      const [qx, qy] = J[m.a[d.c]];
-      const crankAng = Math.atan2(J[d.c][1] - qy, J[d.c][0] - qx);
-      d.p1.position.copy(W(mx, my, d.y));
-      d.p2.position.copy(W(qx, qy, d.y));
-      d.mk1.position.copy(W(mx, my, d.y));
-      d.mk2.position.copy(W(qx, qy, d.y));
-      d.mk1.rotation.set(0, motorAng, 0);
-      d.mk2.rotation.set(0, crankAng, 0);
-      const key = `${mx.toFixed(4)},${my.toFixed(4)},${qx.toFixed(4)},${qy.toFixed(4)}`;
-      if (key !== d.key) {   // pivots only move while the design is refined
-        d.key = key;
-        this.buildBelt(d, [mx, my], [qx, qy]);
+    for (const { j, pin } of this.pins) pin.position.set(joints[j][0], 0, -joints[j][1]);
+    const { pivot, housing } = this.motor;
+    const [mx, my] = joints[pivot];
+    housing.position.set(mx, housing.position.y, -my);
+    for (const drive of this.drives) {
+      const other = m.a[drive.c];
+      const [x, y] = joints[other];
+      drive.p1.position.set(mx, drive.y, -my);
+      drive.p2.position.set(x, drive.y, -y);
+      drive.p1.rotation.y = angle(pivot, m.cranks[0]);
+      drive.p2.rotation.y = angle(other, drive.c);
+      if (!drive.key) {
+        this.buildBelt(drive, joints[pivot], joints[other]);
+        drive.key = true;
       }
-    }
-    // fresh ink: the last revolution behind the pen, fading with age
-    if (this.curve) {
-      const T = this.curve.length / 2;
-      const tNow = ((theta % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-      const k = Math.floor((tNow / (2 * Math.PI)) * T);
-      const n = Math.floor(T * 0.92);
-      const pts = new Float64Array(2 * (n + 1)), alpha = new Float32Array(n + 1);
-      for (let i = 0; i <= n; i++) {
-        const src = (k - n + i + 2 * T) % T;
-        pts[2 * i] = this.curve[2 * src];
-        pts[2 * i + 1] = this.curve[2 * src + 1];
-        alpha[i] = Math.pow(i / n, 1.6);
-      }
-      pts[2 * n] = px; pts[2 * n + 1] = py;
-      this.ink.set(pts, this.target.scale * 0.03, false, alpha);
     }
   }
 
   buildBelt(d, c1, c2) {
-    const path = beltPath(c1, d.r1 * 1.02, c2, d.r2 * 1.02, d.g < 0);
-    const n = path.length, pos = new Float32Array(n * 2 * 3), idx = [];
+    // Give the belt an actual section so it also reads from above.
+    const half = .055 * this.barW;
+    const path = beltPath(c1, d.r1 + half, c2, d.r2 + half, d.g < 0);
+    const n = path.length, pos = new Float32Array(n * 4 * 3), idx = [];
+    const normal = path.map(([x, y], i) => {
+      const [u, v] = path[(i + 1) % n];
+      return new THREE.Vector2(y - v, u - x).normalize();
+    });
     path.forEach(([x, y], i) => {
-      pos.set([x, d.y - d.h / 2, -y, x, d.y + d.h / 2, -y], 6 * i);
-      const a = 2 * i, b = 2 * ((i + 1) % n);
-      idx.push(a, b, a + 1, a + 1, b, b + 1);
+      const offset = normal[i].clone().add(normal[(i + n - 1) % n]).setLength(half);
+      const a = 4 * i, b = 4 * ((i + 1) % n);
+      for (let j = 0; j < 4; j++) {
+        const side = j < 2 ? 1 : -1;
+        const h = j === 1 || j === 2 ? d.h / 2 : -d.h / 2;
+        pos.set([x + offset.x * side, d.y + h, -y - offset.y * side], 3 * (a + j));
+        const k = (j + 1) % 4;
+        idx.push(a + j, b + j, a + k, a + k, b + j, b + k);
+      }
     });
     d.belt.geometry.dispose();
     const g = new THREE.BufferGeometry();
@@ -537,18 +583,5 @@ export class MachineView {
     g.setIndex(idx);
     g.computeVertexNormals();
     d.belt.geometry = g;
-  }
-
-  // World-space bounding circle of the machine over a whole cycle.
-  bounds() {
-    if (!this.m) return null;
-    const m = this.m, T = 64, th = thetaGrid(T), buf = new Float64Array(m.n * T * 2);
-    if (m.simulate(this.P, th, buf) < 0) return null;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (let i = 0; i < buf.length; i += 2) {
-      const [x, y] = toWorld(this.placement, this.target, buf[i], buf[i + 1]);
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-    }
-    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rad: Math.hypot(x1 - x0, y1 - y0) / 2 };
   }
 }

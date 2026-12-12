@@ -41,6 +41,29 @@ function polygon(corners, n = 240, round = 3) {
   return pts.flat();
 }
 
+function arc(cx, cy, rx, ry, start, end) {
+  return param(t => {
+    const a = start + (end - start) * t / TAU;
+    return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)];
+  }, 60);
+}
+
+// Two circular arcs meeting at the same tips, tipped toward the right.
+function crescent() {
+  const offset = .65, a = Math.acos(offset / 2);
+  const points = [
+    ...arc(0, 0, 1, 1, a, TAU - a),
+    ...arc(offset, 0, 1, 1, Math.PI + a, Math.PI - a),
+  ];
+  const c = Math.cos(.74), s = Math.sin(.74);
+  for (let i = 0; i < points.length; i += 2) {
+    const x = points[i], y = points[i + 1];
+    points[i] = x * c - y * s;
+    points[i + 1] = y * c + x * s;
+  }
+  return fit(densify(points, 240));
+}
+
 export const SHAPES = {
   heart: {
     label: 'Heart',
@@ -59,17 +82,16 @@ export const SHAPES = {
   },
   moon: {
     label: 'Crescent moon',
-    points: fit(polygon([
-      ...Array.from({ length: 40 }, (_, i) => { const a = -2.3 + (4.6 * i) / 39; return [Math.cos(a), Math.sin(a)]; }),
-      ...Array.from({ length: 40 }, (_, i) => { const a = 2.0 - (4.0 * i) / 39; return [0.5 + 0.78 * Math.cos(a), 0.92 * Math.sin(a)]; }),
-    ], 240, 2)),
+    points: crescent(),
   },
   cloud: {
     label: 'Cloud',
-    points: fit(param((t) => {
-      const r = 1 + 0.13 * Math.abs(Math.sin(2.5 * t));
-      return [1.5 * r * Math.cos(t), 0.85 * r * Math.sin(t)];
-    })),
+    points: fit(densify([
+      ...arc(-1.6, 0, 1.25, 1.25, -TAU / 4, -3 * TAU / 4),
+      ...arc(0, 1.25, 1.6, 1.45, Math.PI, 0),
+      ...arc(1.6, 0, 1.25, 1.25, TAU / 4, -TAU / 4),
+      ...arc(0, -1.25, 1.6, .35, 0, -Math.PI),
+    ], 240)),
   },
   bolt: {
     label: 'Lightning bolt (open stroke)',

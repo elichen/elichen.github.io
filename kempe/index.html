@@ -2,166 +2,215 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kempe's Machine</title>
-  <meta name="description" content="Draw a shape and watch a machine of bars, pins and belts learn to trace it. A learned search through millions of random linkages, tuned live in your browser.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232e2e2c'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23c02820'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@85..100,400..700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbfaf5">
+  <title>Kempe’s Machine</title>
+  <meta name="description" content="Draw a shape in one stroke. Watch a machine of bars, pins and belts learn to trace it, then turn its crank yourself.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css?v=2">
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "../impact/vendor/three-0.170.0/three.module.min.js",
+        "three/addons/": "../impact/vendor/three-0.170.0/"
       }
     }
   </script>
-  <script type="module" src="main.js"></script>
+  <script type="module">
+    const notes = document.getElementById('notes');
+    document.getElementById('about').onclick = () => {
+      notes.showModal();
+      notes.scrollTop = 0;
+    };
+    notes.onclick = event => {
+      if (event.target !== notes) return;
+      const r = notes.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) notes.close();
+    };
+    document.getElementById('retry').onclick = () => location.reload();
+    try {
+      await import('./main.js?v=2');
+    } catch (err) {
+      console.error('Could not start Kempe’s Machine', err);
+      document.getElementById('status').textContent = /webgl/i.test(err.message)
+        ? 'This drawing needs WebGL 2. Try enabling hardware acceleration.'
+        : 'Couldn’t load the machine. Check your connection and try again.';
+      document.getElementById('retry').hidden = false;
+    }
+  </script>
 </head>
 <body>
-  <main class="device">
-    <section class="stage" aria-label="The plate">
-      <canvas id="view" aria-label="The plate. Draw a shape on it in one stroke; right-drag turns the view and scrolling zooms."></canvas>
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-      <p id="hint" class="hint">Draw a shape on the plate in one stroke</p>
-      <div id="others" class="others" role="group" aria-label="Machines found" hidden></div>
-      <ul class="legend">
-        <li><span class="swatch swatch-ink"></span>Machine's pen</li>
-        <li><span class="swatch swatch-ghost"></span>Your drawing</li>
-      </ul>
-      <p class="nav-hint">Right-drag to turn the view. Scroll to zoom.</p>
-    </section>
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="m3 21 1.1-5.4L16.4 3.3a2 2 0 0 1 2.8 0l1.5 1.5a2 2 0 0 1 0 2.8L8.4 19.9 3 21Zm11-15.2 4.2 4.2M4.1 15.6l4.3 4.3"/></symbol>
+    <symbol id="fit-icon" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><circle cx="12" cy="12" r="3.2"/></symbol>
+    <symbol id="rotate" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2.4 8.4M3 4v6h6"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.4"/><path d="M12 11v5m0-9v.2" stroke-width="2.2"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="m10 14 4-4M8.2 10.2l-3.6 3.6a4 4 0 0 0 5.6 5.6l3.6-3.6m-3.6-7.6 3.6-3.6a4 4 0 0 1 5.6 5.6l-3.6 3.6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol id="prev" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="cube" viewBox="0 0 24 24"><path d="M12 1.9 21 7v10l-9 5.1L3 17V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+    <symbol id="plane" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="1.5"/><path d="M12 3.5v17m-8.5-8.5h17" stroke-dasharray="2 3"/></symbol>
+    <symbol id="curve" viewBox="0 0 24 24"><path d="M3 18c4-14 7-15 9.5-7S17 20 21 6"/><circle cx="3" cy="18" r="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5.5 4h4.7v16H5.5zm8.3 0h4.7v16h-4.7z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6.8 4.5v15l12.5-7.5Z" fill="currentColor" stroke-width="2.4"/></symbol>
+    <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
+    <symbol id="orbit" viewBox="0 0 24 24"><path d="M8 6C5 7 2 9.2 2 12s4.5 6 10 6 10-2.8 10-6c0-2.8-3.1-5.4-7.6-5.9M17 3l-3 3 3 3"/><circle cx="12" cy="12" r="1"/></symbol>
+  </svg>
 
-    <section class="deck" aria-label="Controls">
-      <div class="identity">
-        <h1>Kempe's Machine</h1>
-        <p>Draw any shape. The page searches <span id="count">thousands of</span> machines of bars and pins for one whose pen can trace it, then tunes every bar to fit.</p>
+  <main class="workspace">
+    <div class="rail">
+      <header class="brand">
+        <h1>Kempe’s <span>Machine</span></h1>
+        <img src="mark.svg" alt="" width="56" height="56">
+        <p>Draw a shape in one stroke and watch a machine learn to trace it.</p>
+      </header>
+      <div class="drawing-tools">
+        <button class="primary" id="draw" disabled><svg><use href="#pencil"/></svg><span>New drawing</span></button>
+        <section class="examples" aria-label="Example shapes">
+          <h2>Examples</h2>
+          <div id="shapes"></div>
+        </section>
+        <button id="inspect" aria-controls="inspector" aria-expanded="false" disabled>
+          <svg><use href="#tune"/></svg><span id="summary">Machine</span><svg><use href="#down"/></svg>
+        </button>
       </div>
 
-      <div class="control shapes-control">
-        <div id="shapes" class="keys" role="group" aria-label="Example shapes"></div>
-        <span class="caption">Or start from an example</span>
+      <section id="inspector" class="inspector" aria-labelledby="machine-label">
+        <div class="section-heading">
+          <h2 id="machine-label">Machine</h2>
+          <div id="others" role="group" aria-label="Compare machines" hidden>
+            <button id="previous" title="Previous machine" aria-label="Previous machine"><svg><use href="#prev"/></svg></button>
+            <span id="machine-number">1 / 3</span>
+            <button id="next-machine" title="Next machine" aria-label="Next machine"><svg><use href="#next"/></svg></button>
+          </div>
+          <button id="close-inspector" aria-label="Close machine settings"><svg><use href="#close"/></svg></button>
+        </div>
+        <dl class="stats">
+          <div><dt>Bars</dt><dd id="bars">–</dd></div>
+          <div><dt>Cranks</dt><dd id="cranks">–</dd></div>
+          <div><dt>Fit error</dt><dd id="err">–</dd></div>
+        </dl>
+        <div class="preference">
+          <input id="simplicity" type="range" min="0" max="3" step="1" value="1" aria-label="Prefer a closer fit or fewer bars">
+          <div class="ends"><span>Closer fit</span><span>Fewer bars</span></div>
+        </div>
+        <button class="secondary" id="refine" title="Keep tuning the current machine (R)" disabled>
+          <svg><use href="#target"/></svg><span>Refine fit</span>
+        </button>
+      </section>
+      <button id="about" aria-label="How it works" aria-haspopup="dialog"><svg><use href="#info"/></svg><span>How it works</span></button>
+    </div>
+
+    <section class="stage" aria-label="Drawing board">
+      <canvas id="view" aria-label="Draw in one stroke on the grid" aria-describedby="machine-status instructions" tabindex="0"></canvas>
+      <span id="machine-status" role="status"></span>
+      <span id="instructions" hidden>Drag to draw. Right-drag or use two fingers to rotate. Scroll or pinch to zoom. Press Space to pause or play.</span>
+      <div id="view-frame" aria-hidden="true"></div>
+      <div class="stage-header">
+        <div class="legend" role="group" aria-label="Visible lines">
+          <button id="show-ink" aria-pressed="true" title="Show or hide the pen trace"><i></i>Pen trace</button>
+          <button id="show-drawing" aria-pressed="true" title="Show or hide your drawing"><i></i>Drawing</button>
+        </div>
+        <div class="actions">
+          <div class="projection surface" role="group" aria-label="Camera view">
+            <button id="perspective" aria-pressed="true" aria-label="3D view" title="3D view"><svg><use href="#cube"/></svg>3D</button>
+            <button id="plan" aria-pressed="false" aria-label="Top view" title="Top view"><svg><use href="#plane"/></svg>Top</button>
+            <button id="trace" aria-pressed="false" aria-label="Trace view" title="Compare the paths without the bars"><svg><use href="#curve"/></svg>Trace</button>
+          </div>
+          <button id="share" class="surface" aria-label="Copy link" title="Copy link to the drawing" disabled>
+            <svg><use href="#copy"/></svg><span>Copy link</span>
+          </button>
+        </div>
       </div>
 
-      <div class="control machine-control">
-        <input id="simplicity" type="range" min="0" max="3" step="1" value="1" aria-label="Machine: closer fit or fewer bars">
-        <div class="ends"><span>Closer fit</span><span>Fewer bars</span></div>
+      <div class="message">
+        <span id="status" role="status">Setting up the drawing board…</span>
+        <button id="retry" hidden>Try again</button>
+        <button id="cancel" hidden>Cancel</button>
       </div>
-
-      <dl class="display">
-        <div><dt>Error</dt><dd id="err">–</dd></div>
-        <div><dt>Bars</dt><dd id="bars">–</dd></div>
-        <div><dt>Cranks</dt><dd id="cranks">–</dd></div>
-      </dl>
-
-      <div class="control switches">
-        <button type="button" id="refine" class="switch" disabled>Refine more</button>
-        <button type="button" id="plan" class="switch" aria-pressed="false">Top view</button>
-        <button type="button" id="share" class="switch">Copy link</button>
+      <div id="player" class="surface" role="group" aria-label="Playback">
+        <button type="button" id="run" title="Pause (Space)" aria-label="Pause" disabled><svg><use href="#pause"/></svg></button>
+        <div class="dial">
+          <input id="angle" type="range" min="0" max="360" step="1" value="0" aria-label="Crank angle" disabled>
+          <output id="angle-value" for="angle" aria-live="off">0°</output>
+        </div>
+        <label class="speed">
+          <select id="speed" aria-label="Playback speed" title="Playback speed">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+          </select>
+          <svg><use href="#down"/></svg>
+        </label>
       </div>
-
-      <div class="control power">
-        <button type="button" id="run" class="power-button" aria-pressed="true" aria-labelledby="run-label"></button>
-        <span id="run-label" class="caption">Stop</span>
+      <div class="zoom surface" role="group" aria-label="Zoom">
+        <button id="plus-zoom" aria-label="Zoom in" title="Zoom in (+)"><svg><use href="#plus"/></svg></button>
+        <button id="minus-zoom" aria-label="Zoom out" title="Zoom out (−)"><svg><use href="#minus"/></svg></button>
+        <button id="home" aria-label="Fit to view" title="Fit to view (F)"><svg><use href="#fit-icon"/></svg></button>
       </div>
+      <span class="gesture"><svg><use href="#orbit"/></svg><span>Right-drag to rotate</span></span>
     </section>
   </main>
 
-  <article class="notes" id="notes">
-    <h2>How it works</h2>
-    <p>
-      In 1876 Alfred Kempe showed that any curve you can write down as a polynomial can be drawn by a
-      machine of rigid bars and pins, one whose pen can move only along that curve. (His argument had a
-      gap that wasn't closed until 2002.) The machine is built from parts that add angles, multiply them
-      and copy them from place to place. It works, but even modest curves need a great many bars.
-    </p>
-    <p>
-      This page looks for small machines instead. It can't promise an exact trace, but it often gets close
-      with a dozen bars or fewer, and it always tells you how close.
-    </p>
-
-    <h3>Twenty million random machines</h3>
-    <p>
-      Every machine is built the same way: some fixed pivots; a motor crank; sometimes a second or third
-      crank, belted to the motor so it turns a whole number of times per turn, in either direction; then
-      joints, each tied by two bars to parts already placed. Built that way a machine has exactly one way
-      to move, so the motor's angle fixes every joint, and its motion can be computed exactly. I generated
-      20 million of them at random on a laptop GPU, threw out any that jam before a full turn or whose bars
-      ever meet at too shallow an angle to push through, and kept every joint whose path stays compact next
-      to its machine: 34.7 million candidate pens.
-    </p>
-
-    <h3>Choosing the machines on this page</h3>
-    <p>
-      That many machines won't fit in a web page, so the page carries 309,307 of them, chosen for how
-      people actually draw. For each of about 150,000 one-stroke doodles from Google's
-      <a href="https://quickdraw.withgoogle.com/data">Quick, Draw!</a> dataset, I checked the 600 machines
-      out of all 34.7 million with the closest fingerprints (more on those below), lined each one up with
-      the doodle exactly, and kept the best three, plus 20,000 at random for variety. Then I ran this
-      page's own search and tuning on 65,124 training doodles and shapes, and kept the 49,319 tuned
-      machines that got within 15%. A new drawing usually starts from a machine that has already been
-      bent into a similar shape.
-    </p>
-
-    <h3>Finding and tuning yours</h3>
-    <p>
-      When you lift the pen, the page compares a fingerprint of your drawing with every machine's. The
-      fingerprint is the sizes of the drawing's first ten Fourier components, which don't change when a
-      shape is moved, turned, scaled, mirrored, or started from a different point. It takes the 800
-      closest machines and lines each one up with your drawing exactly: sliding its start point, then
-      turning, scaling and mirroring it for the best fit.
-    </p>
-    <p>
-      The machines whose paths start closest aren't always the ones that tune best, so a small neural
-      network, trained on how 3.1 million doodle-and-machine pairs actually tuned, predicts where each will
-      end up. The page tunes the most promising 40 together, then the best 12 for longer, then the best 3, adjusting every bar length, pivot and crank with Levenberg–Marquardt. You watch the
-      leader as it improves. Tuning keeps the machine drivable, so no joint may lock or bend too flat, and
-      keeps it compact.
-    </p>
-
-    <h3>How close it gets</h3>
-    <p>
-      The error is the root-mean-square distance between the pen's path and your drawing after the best
-      alignment, as a fraction of your drawing's root-mean-square radius. Below about 3% the two lines are
-      hard to tell apart; around 10% the machine draws a recognisable cousin of your shape.
-    </p>
-    <table>
-      <caption>400 Quick, Draw! doodles the page never saw during selection, tuning or training</caption>
-      <thead>
-        <tr><th scope="col"></th><th scope="col" class="num">Median error</th><th scope="col" class="num">Within 5%</th></tr>
-      </thead>
-      <tbody>
-        <tr><th scope="row">Closest machine in the library, untuned</th><td class="num">9.5%</td><td class="num">21%</td></tr>
-        <tr><th scope="row">Tuned, from a library chosen for doodles</th><td class="num">6.9%</td><td class="num">38%</td></tr>
-        <tr><th scope="row">Adding 49,319 machines tuned to training doodles</th><td class="num">5.7%</td><td class="num">45%</td></tr>
-        <tr><th scope="row">Adding the tuning predictor</th><td class="num">5.2%</td><td class="num">49%</td></tr>
-        <tr><th scope="row">Tuning for longer, as this page does at “Closer fit”</th><td class="num">5.0%</td><td class="num">50%</td></tr>
-        <tr><th scope="row">The page's default, one notch towards fewer bars</th><td class="num">5.5%</td><td class="num">47%</td></tr>
-      </tbody>
-    </table>
-    <p>
-      At “Closer fit” the machines average 12 bars and take about a second on a laptop; the default
-      averages 9. Moons, circles, triangles and fish usually land within 2–3%. The hardest doodles are
-      spirals: snails, lollipops and tornadoes come out between 30% and 50%.
-    </p>
-
-    <h3>What it can't do</h3>
-    <p>
-      Sharp corners, tight spirals and long wiggly outlines are hard for small machines; the readout
-      always shows the measured error rather than a claim. Open strokes are traced there and back, so a
-      line becomes a very thin loop.
-    </p>
-
-    <h3>Credits</h3>
-    <p>
-      A. B. Kempe, <em>On a general method of describing plane curves of the nth degree by linkwork</em>
-      (1876). The search-then-tune approach follows <a href="https://arxiv.org/abs/2405.20592">LInK</a>
-      (Nobari et al., 2024), which searches a large database of linkages and then optimises the best
-      matches. Doodles from Google's Quick, Draw! dataset (CC BY 4.0). Colours from Braun's palette, via
-      Hue Atlas and the DR01 set.
-    </p>
-  </article>
+  <dialog id="notes" aria-labelledby="notes-title">
+    <header>
+      <h2 id="notes-title">How it works</h2>
+      <form method="dialog"><button aria-label="Close"><svg><use href="#close"/></svg></button></form>
+    </header>
+    <p class="intro">One turn of a crank sets every bar in motion. The pen at the last joint draws your shape, over and over.</p>
+    <div class="guide">
+      <p><svg><use href="#pencil"/></svg><span><strong>Draw anywhere on the grid</strong> in a single stroke. Lift your finger or mouse to build a machine. An open stroke is traced out and back.</span></p>
+      <p><svg><use href="#rotate"/></svg><span><strong>Turn the crank</strong> with the playback slider. Switch to Trace to compare the lines without the bars. Tap either line in the legend to hide it.</span></p>
+      <p><svg><use href="#target"/></svg><span><strong>Compare machines</strong> with the arrows. Move the slider toward fewer bars or a tighter fit. Refine fit gives this machine more time to improve.</span></p>
+    </div>
+    <p>Right-drag to rotate and scroll to zoom. On a touchscreen, use two fingers to rotate or pinch. Fit to view recenters the whole mechanism.</p>
+    <details>
+      <summary>Keyboard controls</summary>
+      <dl class="shortcuts">
+        <dt>Pause or play</dt><dd>Space</dd><dt>New drawing</dt><dd>N</dd>
+        <dt>Cycle through views</dt><dd>T</dd><dt>Zoom</dt><dd>+ / −</dd>
+        <dt>Fit to view</dt><dd>F</dd><dt>Refine fit</dt><dd>R</dd><dt>Cancel or close</dt><dd>Esc</dd>
+      </dl>
+    </details>
+    <details>
+      <summary>From a drawing to a linkage</summary>
+      <p>In 1876, Alfred Kempe described how rigid bars and pins could draw any polynomial curve. A gap in the proof was closed in 2002. Those constructions can require many bars, even for simple shapes. This simulator looks for a small machine that gets close.</p>
+      <h3>Building the library</h3>
+      <p>A motor turns a crank around a fixed pivot. Belts can drive one or two more cranks, each making a whole number of turns per cycle in either direction. Every new joint connects to two existing points, which makes it possible to calculate all positions from the crank angle.</p>
+      <p>The original search generated 20 million machines on a laptop GPU. It rejected machines that jammed or bent too flat and kept 34.7 million potential pen paths. For each of about 150,000 Quick, Draw! doodles, the three best matches from a shortlist of 600 were kept, plus 20,000 random examples for variety.</p>
+      <p>Another round of tuning on 65,124 drawings added 49,319 machines with less than 15% error. Your browser searches the resulting library of <span id="count">309,307</span> machines.</p>
+      <h3>Finding a fit</h3>
+      <p>When you lift the pen, a web worker compares the magnitudes of the first ten Fourier components of your stroke with each stored path. This fingerprint works across changes of size, position, orientation and starting point. The worker aligns the closest 800 candidates, including mirrored versions.</p>
+      <p>A neural network trained on 3.1 million drawing and machine pairs predicts how well each candidate will tune. The worker adjusts lengths, pivots and cranks with the Levenberg–Marquardt algorithm, starting with 40 candidates, narrowing to 12, then finishing the best three. Constraints keep the linkage compact and prevent locking.</p>
+    </details>
+    <details>
+      <summary>Measuring the error</summary>
+      <p>Fit error measures the root-mean-square distance between the aligned pen path and the drawing, divided by the drawing’s root-mean-square radius. Below about 3% the lines are often hard to tell apart. At 10% the overall shape is usually still recognizable.</p>
+      <table>
+        <caption>Tests on 400 unseen Quick, Draw! doodles</caption>
+        <thead><tr><th scope="col">Method</th><th scope="col">Median error</th><th scope="col">Within 5%</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Nearest untuned machine</th><td>9.5%</td><td>21%</td></tr>
+          <tr><th scope="row">Tuned, doodle-based library</th><td>6.9%</td><td>38%</td></tr>
+          <tr><th scope="row">With 49,319 tuned machines</th><td>5.7%</td><td>45%</td></tr>
+          <tr><th scope="row">With tuning predictor</th><td>5.2%</td><td>49%</td></tr>
+          <tr><th scope="row">Closest fit</th><td>5.0%</td><td>50%</td></tr>
+          <tr><th scope="row">Default setting</th><td>5.5%</td><td>47%</td></tr>
+        </tbody>
+      </table>
+      <p>The closest fit used 12 bars on average. The default used nine. Moons, circles, triangles and fish often fall within 2–3%. Tight spirals can reach 30–50% error. Small machines struggle with sharp corners and wiggly outlines.</p>
+    </details>
+    <details>
+      <summary>Credits</summary>
+      <p>A. B. Kempe, <em>On a general method of describing plane curves of the nth degree by linkwork</em> (1876). The search and tuning approach follows <a href="https://arxiv.org/abs/2405.20592">LInK</a> (Nobari et al., 2024). Doodles from Google’s <a href="https://quickdraw.withgoogle.com/data">Quick, Draw!</a> dataset (CC BY 4.0).</p>
+      <a href="../index.html">More projects by Eli Chen ↗</a>
+    </details>
+  </dialog>
 </body>
 </html>
