@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { hertzContactDuration, STRIKERS } from '../audio.js';
+import { AcousticEngine, hertzContactDuration, STRIKERS } from '../audio.js';
 
 // Load AudioWorkletProcessor class into Node via vm sandbox
 function createProcessor(sr = 48000) {
@@ -131,6 +131,68 @@ function renderBlocks(proc, totalSamples, blockSize) {
   const tFelt = hertzContactDuration(glass, STRIKERS.felt, 0.045, 0.04, STRIKERS.felt.radius, 1.4);
   assert(tSteel < tOak && tOak < tFelt, `Unexpected Hertzian ordering: steel=${tSteel}, oak=${tOak}, felt=${tFelt}`);
   console.log(`[PASS] Test 4: Hertzian tau_c ordering: steel=${(tSteel*1e3).toFixed(3)}ms, glass=${(tGlass*1e3).toFixed(3)}ms, oak=${(tOak*1e3).toFixed(3)}ms, felt=${(tFelt*1e3).toFixed(3)}ms`);
+}
+
+// Multiple physics substeps may drive the same table mode, even within a
+// single quantum. Check sample positions against the analytic impulse response.
+{
+  const p = createProcessor();
+  p.handleMessage({ type: 'config', roomMix: 0, masterGain: 1 });
+  const times = [193, 201, 288, 816];
+  for (const offset of times) {
+    p.handleMessage({ type: 'strike', bodyId: 1, freqs: [3000], gammas: [15], amps: [0.09], pan: -1, offset });
+  }
+  const { outL } = renderBlocks(p, 1024, 128);
+  for (let i = 0; i < outL.length; i++) {
+    let expected = 0;
+    for (const offset of times) {
+      if (i < offset) continue;
+      const t = (i - offset + 1) / 48000;
+      expected += 0.09 * Math.exp(-15 * t) * Math.sin(2 * Math.PI * 3000 * t);
+    }
+    assert(Math.abs(outL[i] - expected) < 0.00002, `Lost or mistimed hit at sample ${i}`);
+  }
+  console.log('[PASS] Multiple strikes on one resonator keep their sample offsets');
+}
+
+// Use a small, deliberately high-Q fixture so the tests also run without
+// the downloaded model. A fracture must not become a sustained chord.
+{
+  const shards = Array.from({ length: 22 }, (_, i) => ({
+    com_in_parent: [(i - 11) * 0.003, 0, 0],
+    _freqs: [1500 + i * 43, 4100 + i * 124, 7900 + i * 301],
+    _gammas: [0.6, 3.2, 14],
+    _modeRms: [14, 20, 25],
+    _ffatRms: [25, 70, 120],
+  }));
+  const glass = {
+    _freqs: Float32Array.of(416, 417, 470, 1068, 1070, 1657, 2862, 5303),
+    _ffatRms: Float32Array.of(0.8, 0.8, 0, 7.9, 7.9, 4.3, 22, 31),
+    m_orders: [1, 1, 0, 2, 2, 1, 3, 4],
+  };
+  const onset = 576;
+  function fracture(blockSize, reset = false) {
+    const p = createProcessor();
+    const engine = new AcousticEngine();
+    engine.fem = { shards, objects: { wine_glass: glass } };
+    engine.node = { port: { postMessage: msg => p.handleMessage(msg) } };
+    engine.triggerShatterBurst(shards, 0, 1.6, onset);
+    if (reset) {
+      renderBlocks(p, 1280, blockSize);
+      engine.clearAll();
+    }
+    return renderBlocks(p, 24000, blockSize).outL;
+  }
+  const a = fracture(128), b = fracture(64);
+  const rms = x => Math.sqrt(x.reduce((sum, v) => sum + v * v, 0) / x.length);
+  const peak = Math.max(...a.map(Math.abs));
+  assert(a.slice(0, onset).every(v => v === 0) && a[onset] !== 0);
+  assert(peak > 0.1 && peak < 0.85, `Fracture peak outside headroom: ${peak}`);
+  assert(rms(a.slice(onset + 960, onset + 2400)) > 0.01, 'Missing secondary splinters');
+  assert(rms(a.slice(12000)) < 0.001, 'Shards are still ringing after 250 ms');
+  assert(rms(a.map((v, i) => v - b[i])) < 1e-6, 'Fracture depends on render block size');
+  assert(fracture(128, true).every(v => v === 0), 'Pending fracture or room tail survived reset');
+  console.log('[PASS] Fracture timing, headroom, decay, block size and reset');
 }
 
 console.log('\nALL DSP RELEASE TESTS PASSED!');

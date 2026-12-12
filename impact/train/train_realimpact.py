@@ -12,8 +12,8 @@ Incorporates strict physical & ML hygiene:
      modal residues per clip, subtracts the coherent modal sum, and learns a
      causal 3-band residual IR envelope purely from the non-modal residual.
   4. Fair A/B reference export: exports held-out RealImpact clips and live
-     synthesizer parameters with matched 24 kHz bandwidth, 0.75 s duration,
-     and matched RMS loudness (no hidden normalization mismatch).
+     synthesizer parameters at 24 kHz for 0.9 s, with headroom for each
+     attack. The browser matches RMS after rendering the synthesized strike.
 """
 
 import argparse
@@ -627,7 +627,7 @@ def main():
     }
     export_model(model, args.out, metrics)
 
-    # Export 4 unseen held-out RealImpact references with matched bandwidth (24 kHz) & matched RMS!
+    # Export the four held-out RealImpact references at 24 kHz.
     ref_chunks = []
     ref_off = 0
     ref_entries = []
@@ -645,10 +645,10 @@ def main():
             sos_bp = sig.butter(4, [180, 11000], btype="bandpass", fs=SR, output="sos")
             clean_full = sig.sosfiltfilt(sos_bp, best["wav_full"][:43200]).astype(np.float32)
             wav_24k = sig.resample_poly(clean_full, 1, 2).astype(np.float32)
-            # Filter modes above 11 kHz cleanly in A/B so both real and sim share identical 11 kHz bandwidth!
-            rms_real = float(np.sqrt(np.mean(wav_24k[:12000] ** 2)) + 1e-8)
-            wav_24k = np.clip(wav_24k * (0.14 / rms_real), -0.98, 0.98)
-            pcm16 = np.round(wav_24k * 32767.0).astype(np.int16)
+            # Store the entire attack without clipping high-crest-factor
+            # transients. A shared playback RMS is applied in audio.js.
+            peak = max(float(np.max(np.abs(wav_24k))), 1e-8)
+            pcm16 = np.rint(wav_24k * (0.98 * 32767.0 / peak)).astype('<i2')
             raw = pcm16.tobytes()
 
             # Modal amplitudes (preserving signed amplitude & phase)

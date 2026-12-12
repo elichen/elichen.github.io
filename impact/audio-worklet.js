@@ -2,7 +2,7 @@
 //
 // Sample-synchronous, block-size-invariant DSP architecture:
 //   1. Up to 384 simultaneous 2nd-order modal IIR resonators (signed superposition,
-//      pinned scrape targets, sub-block sample-offset scheduling)
+//      pinned scrape targets, sample-offset scheduling across render blocks)
 //   2. Finite Hertzian contact pulse + Precomputed Acceleration Noise (PAN) dipole
 //      + exact Transposed Direct Form II 3-band causal neural residual IR
 //   3. Distance-traversed surface micro-roughness for both sliding AND pure rolling,
@@ -18,14 +18,11 @@ const MAX_SCRAPES = 12;
 const MAX_TARGETS = 16;
 const BLOCK_MAX = 256;
 
-let rngState = 2463534242;
-function randBipolar() {
-  let x = rngState;
+function nextNoise(x) {
   x ^= x << 13;
   x ^= x >>> 17;
   x ^= x << 5;
-  rngState = x >>> 0;
-  return (rngState / 2147483648.0) - 1.0;
+  return x >>> 0;
 }
 
 // Smooth deterministic 1D micro-roughness heightfield h(s) sampled by contact distance s (meters)
@@ -53,7 +50,7 @@ function softLimit(x) {
 }
 
 class ImpactSynthProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.sr = sampleRate;
     this.invSr = 1.0 / sampleRate;
@@ -70,8 +67,11 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
     this.mRSinW = new Float32Array(MAX_MODES);   // r * sin(w) for exact impulse onset & synchronous forcing
     this.mY1 = new Float32Array(MAX_MODES);
     this.mY2 = new Float32Array(MAX_MODES);
-    this.mPendOffset = new Int16Array(MAX_MODES); // sub-block onset sample (0..127), -1 if none
-    this.mPendAmp = new Float32Array(MAX_MODES);
+    // Collisions from one video frame can span several audio quanta. Defer
+    // allocation until onset so a future hit can't steal a ringing voice.
+    this.pending = [];
+    this.mDriven = new Uint8Array(MAX_MODES);
+    this.mImpulse = new Float32Array(MAX_MODES * BLOCK_MAX);
     this.mGainL = new Float32Array(MAX_MODES);
     this.mGainR = new Float32Array(MAX_MODES);
     this.mAge = new Uint32Array(MAX_MODES);
@@ -79,6 +79,8 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
 
     // --- Hertzian + PAN + 3-band causal TDF-II residual IR pulses ---
     this.pActive = new Uint8Array(MAX_PULSES);
+    this.pSeed = new Uint32Array(MAX_PULSES);
+    this.nextSeed = 2463534242;
     this.pDry = new Uint8Array(MAX_PULSES);
     this.pOffset = new Int16Array(MAX_PULSES);
     this.pAge = new Int32Array(MAX_PULSES);
@@ -100,6 +102,8 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
 
     // --- Continuous contact (sliding, rolling, rim-singing) channels ---
     this.sActive = new Uint8Array(MAX_SCRAPES);
+    this.sSeed = new Uint32Array(MAX_SCRAPES);
+    for (let i = 0; i < MAX_SCRAPES; i++) this.sSeed[i] = 2463534242 + i;
     this.sBodyId = new Int16Array(MAX_SCRAPES);
     this.sSpeed = new Float32Array(MAX_SCRAPES);       // |v_slip| + |v_roll| (m/s)
     this.sNormalForce = new Float32Array(MAX_SCRAPES); // N
@@ -153,11 +157,22 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
     this.peakMeter = 0;
 
     this.port.onmessage = (e) => this.handleMessage(e.data);
+    // Start offline A/B renders on sample zero, independent of port timing.
+    if (options?.processorOptions?.strike) {
+      this.roomMix = 0;
+      this.handleMessage(options.processorOptions.strike);
+    }
   }
 
   handleMessage(msg) {
     if (msg.type === 'strike') {
-      this.triggerStrike(msg);
+      // Give each contact an independent noise stream, in submission order.
+      // Overlapping pulses must sound the same at different render block sizes.
+      if (msg.panAmp > 1e-5) {
+        this.nextSeed = (Math.imul(this.nextSeed, 1664525) + 1013904223) >>> 0;
+        msg.seed = this.nextSeed || 1;
+      }
+      this.pending.push(msg);
     } else if (msg.type === 'batch') {
       for (let i = 0; i < msg.events.length; i++) this.handleMessage(msg.events[i]);
     } else if (msg.type === 'scrape') {
@@ -167,6 +182,9 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       this.mPinned.fill(0);
     } else if (msg.type === 'retire_body') {
       const bid = msg.bodyId;
+      for (let i = this.pending.length - 1; i >= 0; i--) {
+        if (this.pending[i].bodyId === bid) this.pending.splice(i, 1);
+      }
       for (let i = 0; i < MAX_MODES; i++) {
         if (this.mActive[i] && this.mBody[i] === bid) {
           this.mActive[i] = 0;
@@ -183,9 +201,17 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       this.mPinned.fill(0);
       this.mY1.fill(0);
       this.mY2.fill(0);
-      this.mPendOffset.fill(-1);
+      this.pending.length = 0;
+      this.mDriven.fill(0);
       this.pActive.fill(0);
       this.sActive.fill(0);
+      for (const bank of [this.combsL, this.combsR, this.apBufL, this.apBufR]) {
+        for (const buf of bank) buf.fill(0);
+      }
+      this.combLpL.fill(0);
+      this.combLpR.fill(0);
+      this.peakMeter = 0;
+      this.scopeBuf.fill(0);
     } else if (msg.type === 'config') {
       if (typeof msg.roomMix === 'number') this.roomMix = msg.roomMix;
       if (typeof msg.masterGain === 'number') this.masterGain = msg.masterGain;
@@ -213,8 +239,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
     const slot = freeSlot >= 0 ? freeSlot : (quietSlot >= 0 ? quietSlot : 0);
     this.mY1[slot] = 0;
     this.mY2[slot] = 0;
-    this.mPendOffset[slot] = -1;
-    this.mPendAmp[slot] = 0;
+    this.mDriven[slot] = 0;
     return slot;
   }
 
@@ -228,7 +253,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       panAmp = 0,
       tauC = 0.0004,
       transBands = null,
-      offset = 0,   // sub-block sample onset (0..127)
+      offset = 0,
       dry = false,  // true for matched-bandwidth RealImpact A/B comparison
     } = msg;
 
@@ -237,7 +262,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
     const gR = Math.sin(panAngle);
     const sr = this.sr;
     const nyq = dry ? 11200 : sr * 0.46;
-    const sampOff = Math.max(0, Math.min(127, offset | 0));
+    const sampOff = Math.max(0, offset | 0);
 
     if (freqs && freqs.length) {
       for (let k = 0; k < freqs.length; k++) {
@@ -260,13 +285,13 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
         this.mGainL[slot] = gL;
         this.mGainR[slot] = gR;
         this.mAge[slot] = ++this.allocClock;
-        // Schedule exact sample-offset impulse injection (additive for linear superposition!)
-        if (this.mPendOffset[slot] === sampOff) {
-          this.mPendAmp[slot] += a;
-        } else {
-          this.mPendOffset[slot] = sampOff;
-          this.mPendAmp[slot] = a;
+        // Several shards may hit the SAME table mode within one block.
+        const start = slot * BLOCK_MAX;
+        if (!this.mDriven[slot]) {
+          this.mImpulse.fill(0, start, start + BLOCK_MAX);
+          this.mDriven[slot] = 1;
         }
+        this.mImpulse[start + sampOff] += a;
       }
     }
 
@@ -279,6 +304,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
         if (this.pAge[i] > oldest) { oldest = this.pAge[i]; ps = i; }
       }
       this.pActive[ps] = 1;
+      this.pSeed[ps] = msg.seed;
       this.pDry[ps] = dry ? 1 : 0;
       this.pOffset[ps] = sampOff;
       this.pAge[ps] = 0;
@@ -406,6 +432,18 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
     this.wetInL.fill(0, 0, N);
     this.wetInR.fill(0, 0, N);
 
+    let waiting = 0;
+    for (let i = 0; i < this.pending.length; i++) {
+      const msg = this.pending[i];
+      if (msg.offset >= N) {
+        msg.offset -= N;
+        this.pending[waiting++] = msg;
+      } else {
+        this.triggerStrike(msg);
+      }
+    }
+    if (waiting !== this.pending.length) this.pending.length = waiting;
+
     // Clear per-block modal forcing map
     this.mScrapeCh.fill(-1);
 
@@ -422,6 +460,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       let sDist = this.sDist[ch];
       let prevH = this.sPrevH[ch];
       let lp = this.sLpY[ch];
+      let seed = this.sSeed[ch];
       const ds = speed * invSr;
       const gL = this.sPanL[ch];
       const gR = this.sPanR[ch];
@@ -429,7 +468,8 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       for (let i = 0; i < N; i++) {
         sDist += ds;
         // Distance-traversed spatial heightfield + tiny stochastic micro-asperity texture
-        const h = sampleRoughness(sDist) + 0.32 * randBipolar();
+        seed = nextNoise(seed);
+        const h = sampleRoughness(sDist) + 0.32 * (seed / 2147483648 - 1);
         const dh = (h - prevH) * 0.5;
         prevH = h;
         lp += aLp * (dh - lp);
@@ -445,6 +485,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       this.sDist[ch] = sDist;
       this.sPrevH[ch] = prevH;
       this.sLpY[ch] = lp;
+      this.sSeed[ch] = seed;
 
       // Map this channel's force buffer onto its pinned target modal slots
       const nT = this.sTargetN[ch];
@@ -467,15 +508,15 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       const gL = this.mGainL[s];
       const gR = this.mGainR[s];
       const isDry = this.mDry[s];
-      const pendOff = this.mPendOffset[s];
-      const pendAmp = this.mPendAmp[s];
+      const driven = this.mDriven[s];
+      const start = s * BLOCK_MAX;
       const scCh = this.mScrapeCh[s];
       const scW = this.mScrapeW[s];
       let y1 = this.mY1[s];
       let y2 = this.mY2[s];
 
       // Sleep silent unpinned voices with no pending onset
-      if (!this.mPinned[s] && pendOff < 0 && Math.abs(y1) + Math.abs(y2) < 1e-7) {
+      if (!this.mPinned[s] && !driven && Math.abs(y1) + Math.abs(y2) < 1e-7) {
         this.mActive[s] = 0;
         this.mY1[s] = 0;
         this.mY2[s] = 0;
@@ -489,10 +530,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       const fnSing = isRimSing ? Math.min(2.5, this.sNormalForce[scCh]) : 0;
 
       for (let i = 0; i < N; i++) {
-        let drive = 0;
-        if (i === pendOff) {
-          drive += pendAmp * rSinW;
-        }
+        let drive = driven ? this.mImpulse[start + i] * rSinW : 0;
         if (fBuf !== null) {
           drive += fBuf[i] * scW * rSinW;
         }
@@ -522,8 +560,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
         }
       }
 
-      this.mPendOffset[s] = -1;
-      this.mPendAmp[s] = 0;
+      this.mDriven[s] = 0;
 
       if (!Number.isFinite(y1) || Math.abs(y1) > 40) {
         this.mActive[s] = 0;
@@ -549,6 +586,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       const gR = this.pPanR[p];
       const lpA = this.pLpAlpha[p];
       let lp = this.pLpState[p];
+      let seed = this.pSeed[p];
 
       const idx0 = p * 3;
       const b0_0 = this.pB0[idx0], a1_0 = this.pA1[idx0], a2_0 = this.pA2[idx0], bg0 = this.pBandG[idx0];
@@ -575,7 +613,8 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
 
         const env = (age < 8 ? (age / 8.0) : 1.0) * amp;
         amp *= decay;
-        const n = randBipolar();
+        seed = nextNoise(seed);
+        const n = seed / 2147483648 - 1;
         lp += lpA * (n - lp);
         const x = lp * env;
 
@@ -606,6 +645,7 @@ class ImpactSynthProcessor extends AudioWorkletProcessor {
       this.pAge[p] = age;
       this.pAmp[p] = amp;
       this.pLpState[p] = lp;
+      this.pSeed[p] = seed;
       this.pZ1[idx0] = z1_0; this.pZ2[idx0] = z2_0;
       this.pZ1[idx0 + 1] = z1_1; this.pZ2[idx0 + 1] = z2_1;
       this.pZ1[idx0 + 2] = z1_2; this.pZ2[idx0 + 2] = z2_2;

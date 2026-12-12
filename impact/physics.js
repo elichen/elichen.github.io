@@ -261,23 +261,26 @@ export class PhysicsWorld {
       parkIdx++;
     }
 
-    // 22 pre-allocated Voronoi glass shard bodies!
+    // Use the convex hull of each fragment with a little clearance.
+    // Overlapping box proxies kicked the pieces apart a second time.
     const shards = femData.shards || [];
+    const shardMeshes = [];
     for (let i = 0; i < shards.length; i++) {
       const sh = shards[i];
-      const he = sh.half_extents;
+      shardMeshes.push(`<mesh name="shard_${i}" scale="0.94 0.94 0.94" vertex="${sh._meshPos.join(' ')}"/>`);
       const m = Math.max(0.002, sh.mass);
       const I = sh.inertia.map((v) => Math.max(1e-7, v));
       xmlBodies.push(`
     <body name="shard_${i}" pos="${(i * 0.15 - 2.0).toFixed(2)} -4.0 -3.0">
       <freejoint name="shard_${i}_j"/>
       <inertial pos="0 0 0" mass="${m.toFixed(5)}" diaginertia="${I[0].toFixed(8)} ${I[1].toFixed(8)} ${I[2].toFixed(8)}"/>
-      <geom name="shard_${i}_g" type="box" size="${Math.max(0.003, he[0] * 0.78).toFixed(5)} ${Math.max(0.003, he[1] * 0.78).toFixed(5)} ${Math.max(0.0025, he[2] * 0.78).toFixed(5)}" friction="0.28 0.004 0.0001" solref="0.003 0.90"/>
+      <geom name="shard_${i}_g" type="mesh" mesh="shard_${i}" friction="0.28 0.004 0.0001" solref="0.003 0.90"/>
     </body>`);
     }
 
     const xml = `
 <mujoco model="impact_bench">
+  <asset>${shardMeshes.join('\n')}</asset>
   <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" iterations="35" noslip_iterations="4"/>
   <worldbody>
     <geom name="table_top" type="box" pos="0 0 -0.016" size="0.28 0.22 0.016" friction="0.45 0.006 0.0001" solref="0.0025 0.92"/>
@@ -467,7 +470,7 @@ export class PhysicsWorld {
   }
 
   // Shatter the crystal wine glass at its current pose into 22 connected P2 Voronoi shards!
-  shatterWineGlass(acoustic, listenerDirWorld, energyBudget = 1.1) {
+  shatterWineGlass(acoustic, listenerDirWorld, energyBudget = 1.1, offset = 0) {
     if (this.shattered) return false;
     const wg = this.bodies.get('wine_glass');
     if (!wg || !wg.active) {
@@ -509,7 +512,7 @@ export class PhysicsWorld {
     for (let i = 0; i < shards.length; i++) {
       const sh = shards[i];
       const rWorld = rotByQuat(qp, sh.com_in_parent);
-      // Slight 4% outward radial expansion prevents initial inter-shard overlap impulses
+      // A 5% expansion reduces overlap between adjacent fragments.
       const sPos = [
         xp[0] + rWorld[0] * 1.05,
         xp[1] + rWorld[1] * 1.05,
@@ -534,7 +537,7 @@ export class PhysicsWorld {
       this.placeBody(`shard_${i}`, sPos, sVel, qp, sAng);
     }
     this.mj.mj_forward(this.model, this.data);
-    acoustic.triggerShatterBurst(shards, Math.max(-1, Math.min(1, xp[0] * 2.4)), energyBudget);
+    acoustic.triggerShatterBurst(shards, Math.max(-1, Math.min(1, xp[0] * 2.4)), energyBudget, offset);
     return true;
   }
 
@@ -556,6 +559,7 @@ export class PhysicsWorld {
     const mj = this.mj;
     const m = this.model;
     const d = this.data;
+    const samplesPerStep = this.dt * (acoustic.ctx?.sampleRate || 48000);
 
     for (let sub = 0; sub < nSubsteps; sub++) {
       this.stepCount++;
@@ -643,7 +647,8 @@ export class PhysicsWorld {
       }
 
       // 5. Evaluate persistent contact-patch state machine (impact vs sustained rolling/sliding!)
-      const subSampleOffset = Math.min(120, Math.round((sub / Math.max(1, nSubsteps)) * 120));
+      // Keep the actual 2 ms between substeps, even across AudioWorklet blocks.
+      const subSampleOffset = Math.round(sub * samplesPerStep);
       let wineGlassShatterCheck = 0;
 
       for (const [key, agg] of pairAgg.entries()) {
@@ -732,9 +737,8 @@ export class PhysicsWorld {
       }
 
       if (wineGlassShatterCheck > 0) {
-        this.shatterWineGlass(acoustic, listenerDirWorld, Math.min(1.6, wineGlassShatterCheck * 3.2));
+        this.shatterWineGlass(acoustic, listenerDirWorld, Math.min(1.6, wineGlassShatterCheck * 3.2), subSampleOffset);
         if (onEvent) onEvent({ type: 'shatter', impulse: wineGlassShatterCheck });
-        break;
       }
     }
 
@@ -806,16 +810,21 @@ export class PhysicsWorld {
     const radA = recA ? recA.radius : 0;
     const radB = recB ? recB.radius : 0;
 
+    // The catch floor is below the bench. Attenuate occluded impacts
+    // and never excite the tabletop when a piece lands on the floor.
+    const belowBench = worldPos[2] < -0.1;
+    const audibleImpulse = belowBench ? impulse * 0.06 : impulse;
     // Equal and opposite impulse drives BOTH colliding bodies!
     const fireSide = (rec, isTable, sign, otherMat, otherMass, otherRad) => {
       if (isTable) {
+        if (belowBench) return null;
         return acoustic.strikeObject({
           bodyId: 1,
           objKey: this.tableKey,
           isTable: true,
           localPos: [worldPos[0], worldPos[1], 0.016],
           localNormal: [worldNorm[0] * sign, worldNorm[1] * sign, worldNorm[2] * sign],
-          impulse,
+          impulse: audibleImpulse,
           relSpeed,
           otherMat,
           otherMass,
@@ -830,7 +839,7 @@ export class PhysicsWorld {
         acoustic.strikeShard({
           shardIdx: rec.shardIdx,
           bodyId: rec.audioId,
-          impulse,
+          impulse: audibleImpulse,
           relSpeed,
           otherMat,
           pan,
@@ -849,7 +858,7 @@ export class PhysicsWorld {
         isTable: false,
         localPos,
         localNormal,
-        impulse,
+        impulse: audibleImpulse,
         relSpeed,
         otherMat,
         otherMass,

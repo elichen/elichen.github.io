@@ -1,6 +1,8 @@
 // Zero-dependency headless Chrome visual & runtime E2E test for /impact/.
 import http from 'node:http';
-import { readFileSync, writeFileSync, statSync, existsSync, mkdirSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, statSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -9,7 +11,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const outDir = process.argv[2] || '/tmp/impact_shots';
 mkdirSync(outDir, { recursive: true });
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -45,9 +47,12 @@ async function main() {
   const { srv, port } = await startServer(repoRoot);
   const url = `http://127.0.0.1:${port}/impact/index.html`;
   const debugPort = 9400 + Math.floor(Math.random() * 300);
+  const profile = mkdtempSync(join(tmpdir(), 'impact-chrome-'));
 
   const chrome = spawn(CHROME, [
     '--headless=new',
+    '--mute-audio',
+    `--user-data-dir=${profile}`,
     `--remote-debugging-port=${debugPort}`,
     '--window-size=1440,960',
     '--use-gl=angle',
@@ -60,6 +65,20 @@ async function main() {
     url,
   ], { stdio: 'ignore' });
 
+  try {
+    await runChecks(debugPort);
+  } finally {
+    srv.close();
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = new Promise(resolve => chrome.once('exit', resolve));
+      chrome.kill();
+      await exited;
+    }
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function runChecks(debugPort) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let wsUrl = null;
   for (let i = 0; i < 40; i++) {
@@ -127,6 +146,7 @@ async function main() {
     return { restingStrikes: count, status: document.getElementById('status').textContent };
   })()`);
   console.log('[E2E] Resting bench check:', restingCheck);
+  assert.equal(restingCheck.restingStrikes, 0);
 
   // Screenshot 1: Showcase (Glass, Brass & Oak Bench)
   const s1 = await send('Page.captureScreenshot', { format: 'png' });
@@ -147,8 +167,25 @@ async function main() {
     return { shattered: window.impact.physics.shattered, activeShards, finite, modes: window.impact.acoustic.lastMeter.activeModes };
   })()`);
   console.log('[E2E] Shatter check:', shatterCheck);
+  assert(shatterCheck.shattered && shatterCheck.finite && shatterCheck.activeShards === 22);
   const s2 = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(outDir, '02_shatter.png'), Buffer.from(s2.data, 'base64'));
+
+  // A physical drop must also fracture and produce a transient below the limiter.
+  const drop = await evalJs(`(async () => {
+    const { acoustic, physics } = window.impact;
+    document.getElementById('btn-reset').click();
+    await new Promise(r => setTimeout(r, 300));
+    let peak = 0;
+    const orig = acoustic.onMeter;
+    acoustic.onMeter = m => { peak = Math.max(peak, m.peak); orig(m); };
+    document.getElementById('btn-drop-glass').click();
+    await new Promise(r => setTimeout(r, 1200));
+    acoustic.onMeter = orig;
+    return { shattered: physics.shattered, peak };
+  })()`);
+  console.log('[E2E] Drop check:', drop);
+  assert(drop.shattered && drop.peak > 0.05 && drop.peak < 0.85);
 
   // Test 3: Ceramic Bowl + Pour 12 Marbles!
   const bowlCheck = await evalJs(`(async () => {
@@ -163,6 +200,7 @@ async function main() {
     return { activeBalls, modes: window.impact.acoustic.lastMeter.activeModes, spec: document.getElementById('spec-info').textContent };
   })()`);
   console.log('[E2E] Bowl pour check:', bowlCheck);
+  assert.equal(bowlCheck.activeBalls, 12);
   const s3 = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(outDir, '03_bowl_pour.png'), Buffer.from(s3.data, 'base64'));
 
@@ -177,13 +215,49 @@ async function main() {
   const s5 = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(outDir, '05_realimpact_ab.png'), Buffer.from(s5.data, 'base64'));
 
+  // Compare the actual final buffers including panning, contact noise and tails.
+  const refs = await evalJs(`(async () => {
+    const a = window.impact.acoustic;
+    const results = [];
+    for (let i = 0; i < a.realRefs.refs.length; i++) {
+      for (const kind of ['real', 'sim', 'raw']) {
+        if (kind === 'real') await a.playRealRef(i);
+        else await a.playSimRef(i, kind === 'sim');
+        const buf = a._refSource.buffer;
+        const x = buf.getChannelData(0);
+        const n = buf.sampleRate / 2;
+        const rms = Math.sqrt(x.subarray(0, n).reduce((s, v) => s + v * v, 0) / n);
+        const peak = Math.max(...x.map(Math.abs));
+        const peakCount = x.reduce((count, v) => count + (Math.abs(v) === peak), 0);
+        let energy = 0.95 * x.reduce((s, v) => s + v * v, 0);
+        let j = 0;
+        while (energy > 0 && j < x.length) {
+          energy -= x[j] ** 2;
+          j++;
+        }
+        const t95 = j / buf.sampleRate;
+        results.push({ i, kind, rms, peak, peakCount, t95, rate: buf.sampleRate, duration: buf.duration });
+      }
+    }
+    return results;
+  })()`);
+  assert.equal(refs.length, 12);
+  for (const r of refs) {
+    assert(r.rate === 24000 && r.duration === 0.9 && r.peak < 0.85 && Math.abs(r.rms - 0.03) < 0.0001,
+      `Unexpected A/B signal ${JSON.stringify(r)}`);
+    if (r.kind === 'real') assert(r.peakCount < 4, `Clipped mic transient for reference ${r.i}`);
+    if (r.kind === 'sim') {
+      const mic = refs.find(x => x.kind === 'real' && x.i === r.i);
+      assert(Math.abs(mic.t95 - r.t95) < 0.03, `Mismatched decay for reference ${r.i}`);
+    }
+  }
+  console.log('[E2E] All 12 microphone, calibrated and raw clips matched');
+
   ws.close();
-  chrome.kill();
-  srv.close();
 
   if (errors.length) {
     console.error('[E2E] ERRORS DETECTED:\n' + errors.join('\n'));
-    process.exit(1);
+    throw new Error('Browser errors detected');
   }
   console.log('[E2E] ZERO CONSOLE ERRORS! Screenshots saved to', outDir);
 }

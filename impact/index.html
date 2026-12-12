@@ -189,9 +189,9 @@
         <h2 id="ab-title">real vs. simulated · realimpact</h2>
       </div>
       <p>
-        pure linear fem sounds overly clean. we trained a neural real-to-sim acoustic calibrator on real anechoic recordings from stanford’s
-        <strong>RealImpact</strong> dataset (glass goblet, cast iron skillet, turned wood mug, glazed ceramic mug) to predict real-world
-        frequency-dependent damping Q(f), spatial radiation, and broadband contact transients. compare held-out real strikes directly against live synthesis.
+        compare four recorded strikes from stanford’s <strong>RealImpact</strong> dataset with sounds synthesized from each object’s
+        measured frequencies and amplitudes. listen for the first click and how long each tone rings. both sides play dry at 24 khz
+        with matched levels. the scores below show the original model evaluation before playback adjustments.
       </p>
     </div>
 
@@ -242,9 +242,9 @@
         <h3>3 · neural real-to-sim &amp; 22-shard fracture</h3>
         <p>
           trained on a GPU with multi-resolution STFT and decay-envelope losses against Stanford’s RealImpact anechoic recordings,
-          a lightweight neural calibrator predicts realistic Q(f) damping corrections, Far-Field Acoustic Transfer (FFAT) gains,
-          and 3-band contact transient envelopes. when crystal impact impulse exceeds fracture threshold, MuJoCo releases 22
-          Voronoi 3d glass shards — each solved with its own 3d glass FEM modes — with elastic stress-release ringing.
+          a lightweight neural calibrator predicts damping and three bands of contact noise. when a glass breaks, the vessel’s
+          resonances fade into a burst of 22 fragments. each shard has its own vibration modes. MuJoCo collisions determine
+          when and where the pieces clink as they bounce and settle.
         </p>
       </div>
     </div>

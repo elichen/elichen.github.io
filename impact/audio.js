@@ -9,6 +9,8 @@
 //   - True pair-wise Hertzian contact duration tau_c (using both bodies' radii & E*)
 //   - Fair matched-bandwidth dry RealImpact A/B reference player
 
+import { readMicSamples } from './ref-peaks.js';
+
 const silu = (x) => x / (1 + Math.exp(-x));
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
 
@@ -142,6 +144,45 @@ function hertzRolloff(f, tauC) {
 // Single global physical Pa -> normalized audio gain calibration (shared across ALL objects!)
 const GLOBAL_PA_GAIN = 0.026;
 
+// Early decay estimated from the strongest 1–11 kHz bands of 16 strikes
+// per training object. A loss floor keeps upper modes from ringing for
+// seconds when the predicted damping is very small.
+function calibratedDecay(material, freq, base, predicted) {
+  if (material === 'oak') {
+    // The wood plate and chalice have much higher losses than the hard
+    // materials. Limit upward neural corrections halfway in log space.
+    const floor = 64 * (freq / 1000) ** 0.65;
+    return Math.max(floor, Math.min(predicted, Math.sqrt(base * predicted)));
+  }
+  const f2 = freq * freq;
+  return Math.max(0.18, predicted, 48 * f2 / (f2 + 4250 ** 2));
+}
+
+// A broad contact has energy throughout the audible band. The network
+// often sends all three-band energy to its 13 kHz upper limit. Constrain
+// the upper band to the observed strike spectra before Hertz filtering.
+function contactSpectrum(params, material) {
+  const wood = material === 'oak';
+  return [
+    params[0], Math.max(params[1], wood ? 0.78 : 0.14),
+    params[2], Math.max(params[3], wood ? 0.65 : 0.26),
+    Math.min(params[4], wood ? 7300 : 8200), params[5],
+    Math.min(params[6], wood ? 0.0038 : 0.007), params[7],
+  ];
+}
+
+// The reference exporter bandpasses the mic clips at 48 kHz, but fits
+// the modes before filtering. Use a fourth-order Butterworth response
+// at the same band edges so modes near 11 kHz don't dominate playback.
+function referenceBandGain(f) {
+  if (f <= 0) return 0;
+  const lo = Math.tan(Math.PI * 180 / 48000);
+  const hi = Math.tan(Math.PI * 11000 / 48000);
+  const w = Math.tan(Math.PI * f / 48000);
+  const u = (w * w - lo * hi) / (w * (hi - lo));
+  return 1 / Math.sqrt(1 + u ** 8);
+}
+
 export class AcousticEngine {
   constructor() {
     this.ctx = null;
@@ -158,6 +199,10 @@ export class AcousticEngine {
     this.onMeter = null;
     this._readyPromise = null;
     this._shBuf = new Float32Array(9);
+    this._shardSeed = 42;
+    this._refSource = null;
+    this._refGain = null;
+    this._refRequest = 0;
     // Pre-cached neural outputs per object/material (zero per-hit neural allocation!)
     this._calGammas = new Map();
     this._calTrans = new Map();
@@ -179,7 +224,7 @@ export class AcousticEngine {
     // Cache causal transient parameters per base material
     for (const [mkey, mat] of Object.entries(this.fem.materials)) {
       const mv = NeuralCalibrator.matVec(mat);
-      this._calTrans.set(mkey, this.calibrator.predictTransient(mv));
+      this._calTrans.set(mkey, contactSpectrum(this.calibrator.predictTransient(mv), mkey));
     }
 
     // Cache intrinsic calibrated gammas per object & tabletop (strain-energy weighted for composites!)
@@ -202,7 +247,8 @@ export class AcousticEngine {
           }
           gMul = Math.exp(logMul);
         }
-        out[k] = Math.max(0.18, Math.min(280.0, data._gammas[k] * gMul));
+        const base = data._gammas[k];
+        out[k] = calibratedDecay(data.material, f, base, base * gMul);
       }
       this._calGammas.set(key, out);
     };
@@ -246,6 +292,8 @@ export class AcousticEngine {
   }
 
   clearAll() {
+    this._refRequest++;
+    this._stopRef();
     if (this.node) this.node.port.postMessage({ type: 'clear' });
   }
 
@@ -386,7 +434,9 @@ export class AcousticEngine {
       const stiffBoost = Math.pow(Math.min(200e9, matA.E) / 50e9, 0.2);
       const woodBoost = matA.kind === 'orthotropic' ? 1.55 : 1.0;
       const smallBoost = K === 0 ? 1.85 : 1.0; // Ultrasonic-only glass marbles / steel balls radiate via PAN!
-      panAmp = Math.min(0.85, velJump * 0.14 * panRatio * stiffBoost * woodBoost * smallBoost * feltDamp);
+      // Virtual strikers have no separate body voice. Include the tip here.
+      const tipJump = matB.mass ? impulse / matB.mass : 0;
+      panAmp = Math.min(0.85, (velJump * 0.14 * smallBoost + tipJump * 0.055) * panRatio * stiffBoost * woodBoost * feltDamp);
     }
 
     this.node.port.postMessage({
@@ -421,68 +471,88 @@ export class AcousticEngine {
     return summary;
   }
 
-  // Excite one of the 22 independently solved P2 3D Voronoi glass shards
+  // Shard assets only contain RMS mode shapes and radiation. Sample a
+  // signed coupling at each broken edge with a reproducible sequence.
+  _scatter() {
+    this._shardSeed = (Math.imul(1664525, this._shardSeed) + 1013904223) >>> 0;
+    return this._shardSeed / 4294967296;
+  }
+
+  _shardStrike(sh, bodyId, level, tauC, pan, offset, fracture) {
+    const freqs = sh._freqs;
+    const amps = new Float32Array(freqs.length);
+    const gammas = new Float32Array(freqs.length);
+    // Loss at irregular edges and repeated contact with the surface dominate
+    // the free glass decay. The initial fracture dies faster than a bounce.
+    const loss = fracture ? 38 + 72 * this._scatter() : 30 + 60 * this._scatter();
+    let power = 0;
+    for (let k = 0; k < freqs.length; k++) {
+      const f = freqs[k];
+      const projection = 2 * this._scatter() - 1;
+      const coupling = projection * Math.abs(projection);
+      amps[k] = sh._modeRms[k] * sh._ffatRms[k] * coupling * hertzRolloff(f, tauC);
+      power += amps[k] * amps[k];
+      gammas[k] = sh._gammas[k] + loss;
+    }
+    // Divide this fragment's available energy among its modes. Otherwise a
+    // shard with many large RMS coefficients overwhelms the whole mix.
+    const gain = level / Math.sqrt(Math.max(1, power));
+    for (let k = 0; k < freqs.length; k++) amps[k] *= gain;
+    const trans = this.useNeural && this._calTrans.get('glass');
+    const transBands = trans ? [trans[0], trans[1], trans[2], 0.36, trans[4], trans[5], 0.0025] : null;
+    return {
+      type: 'strike', bodyId, freqs, gammas, amps, pan, tauC, offset, transBands,
+      panAmp: this.usePan ? level * 3.2 : 0,
+    };
+  }
+
   strikeShard({ shardIdx, bodyId, impulse, relSpeed, otherMat, pan = 0, offset = 0 }) {
     if (!this.node || !this.fem) return;
     const sh = this.fem.shards[shardIdx];
     if (!sh) return;
-    const matGlass = this.fem.materials.glass;
-    const tauC = hertzContactDuration(matGlass, otherMat || this.fem.materials.oak, sh.mass, 0.008, 0.015, relSpeed);
-    const K = sh._freqs.length;
-    const outAmps = new Float32Array(K);
-    const outGammas = new Float32Array(K);
-    for (let k = 0; k < K; k++) {
-      const f = sh._freqs[k];
-      outGammas[k] = sh._gammas[k] * 1.15;
-      const sign = (k & 1) ? -1 : 1;
-      outAmps[k] = sign * impulse * (sh._modeRms[k] || 1) * (sh._ffatRms[k] || 0) * hertzRolloff(f, tauC) * GLOBAL_PA_GAIN * 1.1;
-    }
-    const panAmp = this.usePan ? Math.min(0.45, (impulse / Math.max(sh.mass, 0.004)) * 0.06) : 0;
-    this.node.port.postMessage({
-      type: 'strike',
-      bodyId,
-      freqs: sh._freqs,
-      gammas: outGammas,
-      amps: outAmps,
-      pan,
-      panAmp,
-      tauC,
-      transBands: this._calTrans.get('glass') || null,
-      offset,
-      dry: false,
-    });
+    // Edge contacts can spin the fragment. Estimate their effective mass
+    // from the solved impulse and closing speed, bounded by the shard mass.
+    const mass = Math.min(sh.mass, impulse / Math.max(0.05, relSpeed));
+    const tauC = hertzContactDuration(this.fem.materials.glass, otherMat || this.fem.materials.oak,
+      mass, 0.008, 0.015, relSpeed);
+    // Scale with sqrt(impact energy), tapering the weakest settling taps.
+    const strength = Math.sqrt(impulse * relSpeed);
+    const level = Math.min(0.13, 0.37 * strength * Math.min(1, strength / 0.08));
+    this.node.port.postMessage(this._shardStrike(sh, bodyId, level, tauC, pan, offset, false));
   }
 
-  // Bounded crack-release energy burst across the 22 glass shards on shatter
-  triggerShatterBurst(shardsMeta, pan = 0, energyBudget = 1.0) {
-    if (!this.node || !this.fem) return;
-    const n = shardsMeta.length;
-    const perShardImp = (0.045 * Math.min(2.0, energyBudget)) / Math.sqrt(Math.max(1, n));
+  triggerShatterBurst(shardsMeta, pan = 0, energyBudget = 1.0, offset = 0) {
+    if (!this.node || !this.fem || !shardsMeta.length) return;
+    const strength = Math.sqrt(Math.max(0, Math.min(2, energyBudget)));
+    const sr = this.ctx?.sampleRate || 48000;
     const events = [];
-    for (let i = 0; i < n; i++) {
+    // Briefly hear the breaking vessel before its pieces separate. Use its
+    // original resonances with high fracture losses and a broadband crack.
+    const glass = this.fem.objects.wine_glass;
+    const freqs = glass._freqs;
+    const tauC = 0.00017;
+    const gammas = freqs.map(f => 51 + f * 0.002);
+    const amps = freqs.map((f, i) => {
+      // Keep each near-degenerate pair in phase using its azimuthal order.
+      const sign = glass.m_orders[i] & 1 ? -1 : 1;
+      const coupling = sign * (0.4 + 0.6 * this._scatter());
+      return coupling * strength * 0.0085 * glass._ffatRms[i] * hertzRolloff(f, tauC);
+    });
+    events.push({
+      type: 'strike', bodyId: 199, freqs, gammas, amps, pan, offset,
+      panAmp: this.usePan ? strength * 0.71 : 0, tauC,
+      transBands: [750, 1.0, 2550, 1.0, 8900, 0.68, 0.0039],
+    });
+
+    // Dense first splinters, then a few scattered releases. The simulation
+    // determines the timing and strength of subsequent landings and bounces.
+    const perShard = 0.27 * strength / Math.sqrt(shardsMeta.length);
+    for (let i = 0; i < shardsMeta.length; i++) {
       const sh = shardsMeta[i];
-      const K = sh._freqs.length;
-      const outAmps = new Float32Array(K);
-      const outGammas = new Float32Array(K);
-      const tauC = 0.00009;
-      for (let k = 0; k < K; k++) {
-        outGammas[k] = sh._gammas[k];
-        const sign = ((i + k) & 1) ? -1 : 1;
-        outAmps[k] = sign * perShardImp * (sh._modeRms[k] || 1) * (sh._ffatRms[k] || 0) * hertzRolloff(sh._freqs[k], tauC) * GLOBAL_PA_GAIN * 1.3;
-      }
-      events.push({
-        type: 'strike',
-        bodyId: 200 + i,
-        freqs: sh._freqs,
-        gammas: outGammas,
-        amps: outAmps,
-        pan: Math.max(-1, Math.min(1, pan + (sh.com_in_parent[0] || 0) * 6.0)),
-        panAmp: this.usePan ? 0.08 * Math.min(1.5, energyBudget) : 0,
-        tauC,
-        transBands: this._calTrans.get('glass') || null,
-        offset: Math.min(120, i * 5), // deterministic sub-block crack propagation stagger (~2.2 ms total!)
-        dry: false,
-      });
+      const delay = 0.006 + 0.050 * this._scatter() ** 2;
+      const level = perShard * (0.4 + this._scatter());
+      const p = Math.max(-1, Math.min(1, pan + sh.com_in_parent[0] * 6));
+      events.push(this._shardStrike(sh, 200 + i, level, 0.00005, p, offset + Math.round(delay * sr), true));
     }
     this.node.port.postMessage({ type: 'batch', events });
   }
@@ -554,57 +624,88 @@ export class AcousticEngine {
     });
   }
 
-  // Fair matched-bandwidth dry RealImpact A/B playback (both 11 kHz dry, matched RMS!)
-  async playRealRef(refIdx) {
-    await this.ensureRunning();
-    if (!this.realRefs || !this.realPcm) return;
-    const ref = this.realRefs.refs[refIdx];
-    const pcm = new Int16Array(this.realPcm, ref.pcm_offset, ref.pcm_length);
-    const buf = this.ctx.createBuffer(1, pcm.length, ref.sample_rate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768.0;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    const g = this.ctx.createGain();
-    g.gain.value = 0.85;
-    src.connect(g).connect(this.ctx.destination);
-    src.start();
+  playRealRef(refIdx) {
+    return this._playRef(refIdx, null);
   }
 
-  async playSimRef(refIdx, useNeural = true) {
-    await this.ensureRunning();
-    if (!this.realRefs) return;
-    const ref = this.realRefs.refs[refIdx];
-    const freqs = Float32Array.from(ref.freqs);
-    const amps = Float32Array.from(ref.amps);
-    const gammas = Float32Array.from(useNeural ? ref.gammas_neural : ref.gammas_base);
-    // Match exact target RMS (~0.14) to the real 24 kHz clip over 0.5 s!
-    let eEst = 0;
-    for (let k = 0; k < freqs.length; k++) {
-      if (freqs[k] < 25 || freqs[k] > 11200) { amps[k] = 0; continue; }
-      const g = Math.max(0.2, gammas[k]);
-      eEst += (amps[k] * amps[k]) * (1 - Math.exp(-g)) / (2 * g);
-    }
-    const rmsEst = Math.sqrt(eEst / 0.5) || 1e-6;
-    const scale = 0.14 / rmsEst;
-    for (let k = 0; k < amps.length; k++) amps[k] *= scale;
+  playSimRef(refIdx, useNeural = true) {
+    return this._playRef(refIdx, useNeural);
+  }
 
+  // Render on demand with the same worklet, at the microphone sample rate.
+  // The synth only receives modal parameters, never the recording.
+  async _renderRef(ref, useNeural) {
+    const ctx = new OfflineAudioContext(1, ref.pcm_length, ref.sample_rate);
+    await ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
+    const gammas = ref.gammas_base.map((g, k) => useNeural
+      ? calibratedDecay(ref.material, ref.freqs[k], g, ref.gammas_neural[k])
+      : g);
+    const amps = ref.amps.map((amp, k) => amp * referenceBandGain(ref.freqs[k]));
     const transBands = useNeural
-      ? Float32Array.from(ref.trans_neural)
-      : new Float32Array([600, 0.2, 2400, 0.2, 6500, 0.1, 0.003, 0.08]);
-
-    this.node.port.postMessage({
-      type: 'strike',
-      bodyId: 500 + refIdx,
-      freqs,
-      gammas,
-      amps,
-      pan: 0,
-      panAmp: useNeural ? transBands[7] * 0.22 : 0.03,
-      tauC: useNeural ? transBands[6] * 0.22 : 0.0004,
-      transBands,
-      offset: 0,
-      dry: true, // exact dry matched-bandwidth linear path!
+      ? contactSpectrum(ref.trans_neural, ref.material)
+      : [600, 0.2, 2400, 0.2, 6500, 0.1, 0.003, 0.08];
+    const strike = {
+      type: 'strike', freqs: ref.freqs, amps, gammas, transBands,
+      panAmp: transBands[7] * 0.12, tauC: 0.00016, dry: true,
+    };
+    const node = new AudioWorkletNode(ctx, 'impact-synth', {
+      numberOfInputs: 0, outputChannelCount: [1], processorOptions: { strike },
     });
+    node.connect(ctx.destination);
+    return ctx.startRendering();
+  }
+
+  _stopRef() {
+    if (!this._refSource) return;
+    // Fade an interrupted clip to avoid a click when switching sources.
+    const now = this.ctx.currentTime;
+    this._refGain.gain.setValueAtTime(1, now);
+    this._refGain.gain.linearRampToValueAtTime(0, now + 0.004);
+    this._refSource.stop(now + 0.004);
+    this._refSource = null;
+  }
+
+  async _playRef(refIdx, useNeural) {
+    const ref = this.realRefs?.refs[refIdx];
+    if (!ref || (useNeural === null && !this.realPcm)) return;
+    const request = ++this._refRequest;
+    await this.ensureRunning();
+    if (request !== this._refRequest) return;
+    let buf;
+    if (useNeural === null) {
+      const pcm = new Int16Array(this.realPcm, ref.pcm_offset, ref.pcm_length);
+      buf = this.ctx.createBuffer(1, pcm.length, ref.sample_rate);
+      readMicSamples(ref.id, pcm, buf.getChannelData(0));
+    } else {
+      buf = await this._renderRef(ref, useNeural);
+    }
+    if (request !== this._refRequest) return;
+
+    // Measure the actual first half-second, including beating and contact
+    // noise. Leave peak headroom for the browser's resampling filter.
+    const ch = buf.getChannelData(0);
+    const n = Math.min(ch.length, Math.round(0.5 * buf.sampleRate));
+    let sum = 0, peak = 0;
+    for (let i = 0; i < ch.length; i++) {
+      if (i < n) sum += ch[i] * ch[i];
+      peak = Math.max(peak, Math.abs(ch[i]));
+    }
+    if (!sum) return;
+    const gain = Math.min(0.03 / Math.sqrt(sum / n), 0.8 / peak);
+    const fade = Math.round(0.012 * buf.sampleRate);
+    for (let i = 0; i < ch.length; i++) {
+      ch[i] *= gain * Math.min(1, (ch.length - 1 - i) / fade);
+    }
+    this._stopRef();
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    this._refGain = this.ctx.createGain();
+    src.connect(this._refGain).connect(this.ctx.destination);
+    src.onended = () => {
+      if (this._refSource === src) this._refSource = null;
+    };
+    src.start();
+    this._refSource = src;
+    return true;
   }
 }

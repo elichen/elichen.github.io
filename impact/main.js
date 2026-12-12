@@ -204,7 +204,7 @@ async function loadAllAssets() {
   renderer.registerShards(fem.shards);
 
   populateSpecTable(fem);
-  populateRealImpactAB(refMeta, cal.metrics);
+  populateRealImpactAB(refMeta);
   syncMeshesFromPhysics();
   state.ready = true;
   setStatus(`ready · ${Object.keys(fem.objects).length} fem objects + ${fem.shards.length} shards + realimpact neural calibrator`);
@@ -245,7 +245,7 @@ function populateSpecTable(fem) {
 
 const blind = { active: false, refIdx: 0, isReal: false, right: 0, total: 0 };
 
-function populateRealImpactAB(refMeta, metrics) {
+function populateRealImpactAB(refMeta) {
   const grid = $('ab-cards');
   grid.replaceChildren();
   refMeta.refs.forEach((ref, i) => {
@@ -257,7 +257,7 @@ function populateRealImpactAB(refMeta, metrics) {
         <span class="ab-card-mat">${ref.material}</span>
       </div>
       <div class="ab-card-meta">
-        unseen held-out object · 24 khz matched<br>
+        held-out object · model scores<br>
         mr-stft: ${ref.mr_stft_base.toFixed(2)} (raw) → <strong>${ref.mr_stft_neural.toFixed(2)}</strong> (neural)<br>
         log-γ mae: ${ref.log_gamma_base.toFixed(2)} → <strong>${ref.log_gamma_neural.toFixed(2)}</strong>
       </div>
@@ -266,7 +266,7 @@ function populateRealImpactAB(refMeta, metrics) {
         <button type="button" class="te-pad accent-orange" data-play-sim="${i}"><span>live synth</span></button>
       </div>
       <button type="button" class="te-pad" data-play-raw="${i}" style="min-height:30px;font-size:11.5px">
-        <span>raw rayleigh fem (uncalibrated)</span>
+        <span>raw rayleigh damping</span>
       </button>`;
     grid.append(card);
   });
@@ -276,16 +276,13 @@ function populateRealImpactAB(refMeta, metrics) {
     if (!btn) return;
     if (btn.dataset.playReal !== undefined) {
       const idx = +btn.dataset.playReal;
-      await acoustic.playRealRef(idx);
-      setEvent(`real stanford mic · ${refMeta.refs[idx].title}`);
+      if (await acoustic.playRealRef(idx)) setEvent(`real stanford mic · ${refMeta.refs[idx].title}`);
     } else if (btn.dataset.playSim !== undefined) {
       const idx = +btn.dataset.playSim;
-      await acoustic.playSimRef(idx, true);
-      setEvent(`live neural synth · ${refMeta.refs[idx].title}`);
+      if (await acoustic.playSimRef(idx, true)) setEvent(`live neural synth · ${refMeta.refs[idx].title}`);
     } else if (btn.dataset.playRaw !== undefined) {
       const idx = +btn.dataset.playRaw;
-      await acoustic.playSimRef(idx, false);
-      setEvent(`raw rayleigh fem · ${refMeta.refs[idx].title}`);
+      if (await acoustic.playSimRef(idx, false)) setEvent(`raw rayleigh damping · ${refMeta.refs[idx].title}`);
     }
   });
 
@@ -299,8 +296,8 @@ function populateRealImpactAB(refMeta, metrics) {
       $('blind-sim').disabled = false;
     }
     const r = refMeta.refs[blind.refIdx];
-    if (blind.isReal) await acoustic.playRealRef(blind.refIdx);
-    else await acoustic.playSimRef(blind.refIdx, true);
+    const played = await (blind.isReal ? acoustic.playRealRef(blind.refIdx) : acoustic.playSimRef(blind.refIdx, true));
+    if (!played || !blind.active) return;
     $('blind-status').textContent = `playing: ${r.title} — real stanford recording or live simulation? (click play to replay)`;
   });
 
@@ -471,7 +468,7 @@ function bindToggleGroup(containerId, attr, onSelect) {
 
 bindToggleGroup('scene-buttons', 'scene', (sceneKey) => {
   state.scene = sceneKey;
-  acoustic.clearScrapes();
+  acoustic.clearAll();
   physics.loadScene(sceneKey);
   syncMeshesFromPhysics();
   setEvent(`scene · ${SCENES[sceneKey].label.toLowerCase()}`);
