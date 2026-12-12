@@ -13,6 +13,6 @@ No bundler or install step is needed to serve the demo.
   and the third-party notices are from the
   [3.14.0 release](https://github.com/google-deepmind/mujoco/releases/tag/3.14.0).
 
-When updating MuJoCo, change both the import in `../physics.js` and the
-WebAssembly preload in `../index.html`. Run `node impact/tools/chrome_test.mjs`
+When updating MuJoCo, change the import in `../main.js`.
+Run `node impact/tools/chrome_test.mjs`
 from the repository root to verify startup with jsDelivr blocked.

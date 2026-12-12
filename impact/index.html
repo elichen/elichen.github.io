@@ -10,7 +10,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css?v=2">
-  <link rel="preload" href="./vendor/mujoco-3.14.0/mujoco.wasm" as="fetch" type="application/wasm" crossorigin>
   <script type="importmap">
     {
       "imports": {
@@ -26,7 +25,7 @@
     retry.addEventListener('click', () => location.reload());
     const slow = setTimeout(() => { retry.hidden = false; }, 20000);
     try {
-      await import('./main.js?v=2');
+      await import('./main.js?v=3');
       retry.hidden = true;
     } catch (error) {
       console.error('Impact startup failed', error);

@@ -12,8 +12,6 @@
 //     resting piles emit ZERO machine-gun chatter, while bounces & rolling/sliding
 //     stay crisp and continuous
 
-import loadMujoco from './vendor/mujoco-3.14.0/mujoco.js';
-
 // Rotate vector v by quaternion q = [w, x, y, z]
 function rotByQuat(q, v) {
   const w = q[0], qx = q[1], qy = q[2], qz = q[3];
@@ -236,9 +234,9 @@ export class PhysicsWorld {
     this.pourCursor = 0;
   }
 
-  async init(femData) {
+  init(femData, mj) {
     this.fem = femData;
-    this.mj = await loadMujoco();
+    this.mj = mj;
 
     // Build ONE unified MuJoCo XML containing all reusable objects + 12 pourable marbles + 22 shatter shards!
     const o = femData.objects;

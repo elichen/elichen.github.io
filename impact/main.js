@@ -3,7 +3,8 @@
 // synthesizer, Neural Real-to-Sim Calibrator, and RealImpact blind A/B test.
 
 import { StudioRenderer, threePosToMj } from './render.js';
-import { PhysicsWorld, SCENES } from './physics.js?v=2';
+import loadMujoco from './vendor/mujoco-3.14.0/mujoco.js';
+import { PhysicsWorld, SCENES } from './physics.js?v=3';
 import { AcousticEngine, NeuralCalibrator, STRIKERS } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -190,8 +191,11 @@ async function loadModelFile(name) {
 }
 
 async function loadAllAssets() {
-  setStatus('loading acoustic models and recordings…');
-  const [femMeta, femBin, calMeta, calBin, refMeta, refBin] = await Promise.all([
+  setStatus('loading physics, acoustic models and recordings…');
+  // Start the runtime's own streaming fetch alongside the models. A separate
+  // preload can download the WASM twice in WebKit.
+  const [mj, femMeta, femBin, calMeta, calBin, refMeta, refBin] = await Promise.all([
+    loadMujoco(),
     loadModelFile('objects_fem.json'), loadModelFile('objects_fem.bin'),
     loadModelFile('calibrator.json'), loadModelFile('calibrator.bin'),
     loadModelFile('real_refs.json'), loadModelFile('real_refs.bin'),
@@ -201,7 +205,7 @@ async function loadAllAssets() {
   const fem = unpackFem(femMeta, femBin);
   const cal = new NeuralCalibrator(calMeta, calBin);
   acoustic.setAssets(fem, cal, refMeta, refBin);
-  await physics.init(fem);
+  physics.init(fem, mj);
 
   // Register all Three.js meshes once, then show/hide per scene
   renderer.clearBodies();
