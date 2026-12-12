@@ -9,16 +9,39 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="preload" href="./vendor/mujoco-3.14.0/mujoco.wasm" as="fetch" type="application/wasm" crossorigin>
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "./vendor/three-0.170.0/three.module.min.js",
+        "three/addons/": "./vendor/three-0.170.0/"
       }
     }
   </script>
-  <script type="module" src="main.js"></script>
+  <script type="module">
+    // Handle failures in the module graph as well as model and WASM loading.
+    const status = document.getElementById('status');
+    const retry = document.getElementById('retry-load');
+    retry.addEventListener('click', () => location.reload());
+    const slow = setTimeout(() => { retry.hidden = false; }, 20000);
+    try {
+      await import('./main.js?v=2');
+      retry.hidden = true;
+    } catch (error) {
+      console.error('Impact startup failed', error);
+      let reason = error?.message || String(error);
+      if (/webgl/i.test(reason)) reason = 'WebGL 2 is unavailable in this browser';
+      else if (!window.impact) reason = 'a required module failed to load';
+      else if (/wasm/i.test(reason)) reason = 'the physics engine failed to load';
+      status.textContent = 'could not start impact · ' + reason;
+      document.getElementById('stage-hint').hidden = true;
+      document.getElementById('event-badge').textContent = 'bench unavailable';
+      retry.hidden = false;
+    } finally {
+      clearTimeout(slow);
+    }
+  </script>
 </head>
 <body>
   <nav class="te-nav">
@@ -46,7 +69,10 @@
       <div class="te-stage">
         <canvas id="viewport" tabindex="0" aria-label="Interactive 3D acoustic bench"></canvas>
         <div class="stage-hud-top">
-          <div id="status" class="stage-status">loading 3d fem meshes, mujoco wasm, and neural calibrator…</div>
+          <div class="stage-status">
+            <span id="status" role="status">loading 3d and physics engines…</span>
+            <button id="retry-load" type="button" hidden>retry</button>
+          </div>
           <div class="stage-meters">
             <span id="meter-modes">0 modes</span>
             <span id="meter-db">-∞ db</span>
@@ -54,7 +80,7 @@
         </div>
         <div class="stage-hud-bottom">
           <div id="stage-hint" class="stage-hint">click object to strike · drag to grab or scrape · right-drag to orbit · scroll to zoom</div>
-          <div id="event-badge" class="stage-event-badge">ready — click any object to enable audio</div>
+          <div id="event-badge" class="stage-event-badge">preparing the bench…</div>
         </div>
       </div>
 
@@ -76,7 +102,7 @@
       </div>
     </section>
 
-    <aside class="te-deck" aria-label="Acoustic controls">
+    <aside class="te-deck" aria-label="Acoustic controls" inert>
       <div class="te-block">
         <div class="te-block-title">
           <span>01 · scene combination</span>

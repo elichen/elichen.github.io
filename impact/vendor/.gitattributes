@@ -1,0 +1,2 @@
+# Preserve upstream npm artifacts byte for byte, including generated whitespace.
+*.js -whitespace linguist-vendored

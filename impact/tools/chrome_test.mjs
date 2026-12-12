@@ -52,6 +52,8 @@ async function main() {
   const chrome = spawn(CHROME, [
     '--headless=new',
     '--mute-audio',
+    // Impact must boot even when the former runtime CDN cannot resolve.
+    '--host-resolver-rules=MAP cdn.jsdelivr.net ~NOTFOUND',
     `--user-data-dir=${profile}`,
     `--remote-debugging-port=${debugPort}`,
     '--window-size=1440,960',
@@ -126,14 +128,18 @@ async function runChecks(debugPort) {
     return r.result.value;
   };
 
-  // Wait for window.impact.state.ready === true
-  for (let i = 0; i < 60; i++) {
-    const ready = await evalJs('Boolean(window.impact && window.impact.state && window.impact.state.ready)');
-    if (ready) break;
+  // Surface startup errors immediately, including failures before main.js runs.
+  let startup;
+  for (let i = 0; i < 120; i++) {
+    startup = await evalJs(`({
+      ready: window.impact?.state.ready,
+      message: document.getElementById('status')?.textContent,
+      retry: document.getElementById('retry-load')?.hidden === false,
+    })`);
+    if (startup.ready || errors.length) break;
     await wait(250);
   }
-  const ready = await evalJs('Boolean(window.impact && window.impact.state && window.impact.state.ready)');
-  if (!ready) throw new Error('window.impact did not become ready in time! errors: ' + errors.join('\n'));
+  assert(startup.ready && !startup.retry, [startup.message, ...errors].join('\n'));
 
   // Test 1: Resting bench emits zero false strikes over 700 ms!
   const restingCheck = await evalJs(`(async () => {

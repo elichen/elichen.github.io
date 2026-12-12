@@ -12,7 +12,7 @@
 //     resting piles emit ZERO machine-gun chatter, while bounces & rolling/sliding
 //     stay crisp and continuous
 
-import loadMujoco from 'https://cdn.jsdelivr.net/npm/@mujoco/mujoco@3.14.0/mujoco.js';
+import loadMujoco from './vendor/mujoco-3.14.0/mujoco.js';
 
 // Rotate vector v by quaternion q = [w, x, y, z]
 function rotByQuat(q, v) {

@@ -3,7 +3,7 @@
 // synthesizer, Neural Real-to-Sim Calibrator, and RealImpact blind A/B test.
 
 import { StudioRenderer, threePosToMj } from './render.js';
-import { PhysicsWorld, SCENES } from './physics.js';
+import { PhysicsWorld, SCENES } from './physics.js?v=2';
 import { AcousticEngine, NeuralCalibrator, STRIKERS } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -179,16 +179,25 @@ function drawSpectrum() {
 
 const MODEL_BASE = 'https://huggingface.co/elichen77/personal-site-models/resolve/1ba04790c63b9e634fef5680fab4eb2c2bf874be/impact/model/';
 
+async function loadModelFile(name) {
+  try {
+    const response = await fetch(MODEL_BASE + name);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await (name.endsWith('.json') ? response.json() : response.arrayBuffer());
+  } catch (cause) {
+    throw new Error(`${name} (${cause.message})`, { cause });
+  }
+}
+
 async function loadAllAssets() {
+  setStatus('loading acoustic models and recordings…');
   const [femMeta, femBin, calMeta, calBin, refMeta, refBin] = await Promise.all([
-    fetch(`${MODEL_BASE}objects_fem.json`).then((r) => r.json()),
-    fetch(`${MODEL_BASE}objects_fem.bin`).then((r) => r.arrayBuffer()),
-    fetch(`${MODEL_BASE}calibrator.json`).then((r) => r.json()),
-    fetch(`${MODEL_BASE}calibrator.bin`).then((r) => r.arrayBuffer()),
-    fetch(`${MODEL_BASE}real_refs.json`).then((r) => r.json()),
-    fetch(`${MODEL_BASE}real_refs.bin`).then((r) => r.arrayBuffer()),
+    loadModelFile('objects_fem.json'), loadModelFile('objects_fem.bin'),
+    loadModelFile('calibrator.json'), loadModelFile('calibrator.bin'),
+    loadModelFile('real_refs.json'), loadModelFile('real_refs.bin'),
   ]);
 
+  setStatus('initializing the physics simulation…');
   const fem = unpackFem(femMeta, femBin);
   const cal = new NeuralCalibrator(calMeta, calBin);
   acoustic.setAssets(fem, cal, refMeta, refBin);
@@ -207,6 +216,8 @@ async function loadAllAssets() {
   populateRealImpactAB(refMeta);
   syncMeshesFromPhysics();
   state.ready = true;
+  document.querySelector('.te-deck').inert = false;
+  setEvent('ready · click any object to enable audio');
   setStatus(`ready · ${Object.keys(fem.objects).length} fem objects + ${fem.shards.length} shards + realimpact neural calibrator`);
 }
 
@@ -604,10 +615,6 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
-loadAllAssets().catch((err) => {
-  console.error(err);
-  setStatus(`failed to load: ${err.message}`);
-});
-requestAnimationFrame(tick);
-
 window.impact = { renderer, physics, acoustic, state };
+await loadAllAssets();
+requestAnimationFrame(tick);
