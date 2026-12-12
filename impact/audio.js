@@ -186,6 +186,8 @@ function referenceBandGain(f) {
 export class AcousticEngine {
   constructor() {
     this.ctx = null;
+    this.muted = false;
+    this.output = null;
     this.node = null;
     this.calibrator = null;
     this.fem = null;
@@ -268,7 +270,9 @@ export class AcousticEngine {
           numberOfOutputs: 1,
           outputChannelCount: [2],
         });
-        this.node.connect(this.ctx.destination);
+        this.output = this.ctx.createGain();
+        this.output.gain.value = this.muted ? 0 : 1;
+        this.node.connect(this.output).connect(this.ctx.destination);
         this.node.port.onmessage = (e) => {
           if (e.data.type === 'meter') {
             this.lastMeter = e.data;
@@ -280,6 +284,11 @@ export class AcousticEngine {
     }
     await this._readyPromise;
     if (this.ctx.state === 'suspended') await this.ctx.resume();
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.output) this.output.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.006);
   }
 
   setConfig({ useNeural, usePan, roomMix }) {
@@ -700,7 +709,7 @@ export class AcousticEngine {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     this._refGain = this.ctx.createGain();
-    src.connect(this._refGain).connect(this.ctx.destination);
+    src.connect(this._refGain).connect(this.output);
     src.onended = () => {
       if (this._refSource === src) this._refSource = null;
     };

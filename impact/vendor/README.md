@@ -16,3 +16,8 @@ No bundler or install step is needed to serve the demo.
 When updating MuJoCo, change the import in `../main.js`.
 Run `node impact/tools/chrome_test.mjs`
 from the repository root to verify startup with jsDelivr blocked.
+
+The interface uses the Latin WOFF2 subsets from
+`@fontsource-variable/instrument-sans@5.3.1` (variable weight) and
+`@fontsource/ibm-plex-mono@5.3.2` (regular). Their SIL Open Font Licenses
+are included in `fonts/`.

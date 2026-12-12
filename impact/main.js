@@ -2,10 +2,11 @@
 // Connects Three.js PBR studio, MuJoCo 500 Hz physics, 48 kHz AudioWorklet
 // synthesizer, Neural Real-to-Sim Calibrator, and RealImpact blind A/B test.
 
-import { StudioRenderer, threePosToMj } from './render.js';
+import { StudioRenderer, threePosToMj } from './render.js?v=4';
 import loadMujoco from './vendor/mujoco-3.14.0/mujoco.js';
-import { PhysicsWorld, SCENES } from './physics.js?v=3';
-import { AcousticEngine, NeuralCalibrator, STRIKERS } from './audio.js';
+import { PhysicsWorld, SCENES } from './physics.js?v=4';
+import { AcousticEngine, NeuralCalibrator, STRIKERS } from './audio.js?v=4';
+import { setupListening } from './listening.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -80,101 +81,102 @@ const state = {
   scraping: false,
   lastScrapePt: null,
   lastScrapeT: 0,
-  grabY: 0.14,
+  grabPlaneY: 0,
+  grabOffset: null,
 };
 
-const renderer = new StudioRenderer($('viewport'));
+const renderer = new StudioRenderer($('viewport'), $('view-frame'));
 const physics = new PhysicsWorld();
 const acoustic = new AcousticEngine();
 
 const setStatus = (t) => { $('status').textContent = t; };
-const setEvent = (t) => { $('event-badge').textContent = t; };
 
-// ---- Telemetry rendering (Oscilloscope + Excited 3D Eigenmode Spectrum) ----
+let eventTimer;
+function setEvent(message, duration = 2200) {
+  const badge = $('event-badge');
+  if (badge.textContent !== message) badge.textContent = message;
+  badge.hidden = false;
+  clearTimeout(eventTimer);
+  eventTimer = setTimeout(() => { badge.hidden = true; }, duration);
+}
 
-const scopeCanvas = $('scope');
-const scopeCtx = scopeCanvas.getContext('2d');
-const specCanvas = $('spectrum');
-const specCtx = specCanvas.getContext('2d');
+// The small scope shows the actual worklet output. Expand it to inspect
+// the resonances of the last strike, even once the sound has died away.
+const scope = $('scope').getContext('2d');
+const spectrum = $('spectrum').getContext('2d');
+let quiet = false;
+let displayedSpectrum = null;
 
-function drawScope(meter) {
-  const w = scopeCanvas.width, h = scopeCanvas.height;
-  scopeCtx.fillStyle = '#ffffff';
-  scopeCtx.fillRect(0, 0, w, h);
-  // Hairline center axis
-  scopeCtx.strokeStyle = '#e5e5e5';
-  scopeCtx.lineWidth = 1;
-  scopeCtx.beginPath();
-  scopeCtx.moveTo(0, h / 2);
-  scopeCtx.lineTo(w, h / 2);
-  scopeCtx.stroke();
-
-  const buf = meter.scope;
-  if (!buf || !buf.length) return;
-  scopeCtx.strokeStyle = '#0f0e12';
-  scopeCtx.lineWidth = 1.4;
-  scopeCtx.beginPath();
-  for (let i = 0; i < buf.length; i++) {
-    const x = (i / (buf.length - 1)) * w;
-    const y = h * 0.5 - Math.max(-1, Math.min(1, buf[i] * 1.4)) * (h * 0.44);
-    if (i === 0) scopeCtx.moveTo(x, y);
-    else scopeCtx.lineTo(x, y);
+function drawScope({ scope: samples, peak, activeModes }) {
+  const silent = peak < 1e-5;
+  if (silent && quiet && !activeModes) return;
+  quiet = silent && !activeModes;
+  const { width, height } = scope.canvas;
+  const mid = height / 2;
+  scope.clearRect(0, 0, width, height);
+  scope.fillStyle = '#69696d';
+  for (let i = 0; i <= 50; i++) {
+    const h = i % 5 === 0 ? 20 : 7;
+    scope.fillRect(Math.round((width - 2) * i / 50), mid - h / 2, 2, h);
   }
-  scopeCtx.stroke();
-
-  const db = meter.peak > 1e-5 ? (20 * Math.log10(meter.peak)).toFixed(1) : '-∞';
-  $('meter-modes').textContent = `${meter.activeModes} modes`;
-  $('meter-db').textContent = `${db} db`;
-  $('scope-peak').textContent = meter.peak.toFixed(3);
+  scope.strokeStyle = '#ff713f';
+  scope.lineWidth = 2.6;
+  scope.beginPath();
+  // A compressive display scale keeps quiet tails visible.
+  const gain = 3.2 / Math.sqrt(Math.max(0.002, peak));
+  for (let i = 0; i < samples.length; i++) {
+    const y = mid - Math.tanh(samples[i] * gain) * mid;
+    scope.lineTo(width * i / (samples.length - 1), y);
+  }
+  scope.stroke();
+  $('meter-modes').textContent = activeModes + ' modes';
+  $('meter-db').textContent = (silent ? '−∞' : (20 * Math.log10(peak)).toFixed(1)) + ' dB';
+  $('scope-peak').textContent = peak.toFixed(3);
 }
 
 function drawSpectrum() {
-  const w = specCanvas.width, h = specCanvas.height;
-  specCtx.fillStyle = '#ffffff';
-  specCtx.fillRect(0, 0, w, h);
-  const s = acoustic.lastSpectrum;
-  if (!s || !s.freqs || !s.freqs.length) return;
-
-  const K = s.freqs.length;
-  let maxA = 1e-9;
-  for (let k = 0; k < K; k++) maxA = Math.max(maxA, Math.abs(s.amps[k]));
-
-  const fMin = Math.log10(80);
-  const fMax = Math.log10(18000);
-  // Subtle log-frequency grid (100, 1k, 10k Hz)
-  specCtx.strokeStyle = '#ececec';
-  specCtx.lineWidth = 1;
-  for (const gf of [100, 300, 1000, 3000, 10000]) {
-    const gx = ((Math.log10(gf) - fMin) / (fMax - fMin)) * (w - 20) + 10;
-    specCtx.beginPath();
-    specCtx.moveTo(gx, 4);
-    specCtx.lineTo(gx, h - 14);
-    specCtx.stroke();
+  const ctx = spectrum;
+  const { width, height } = ctx.canvas;
+  const floor = height - 32;
+  const xAt = f => 8 + (width - 16) * Math.log(f / 80) / Math.log(18000 / 80);
+  ctx.clearRect(0, 0, width, height);
+  ctx.font = '21px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  for (const hz of [100, 300, 1000, 3000, 10000]) {
+    const x = xAt(hz);
+    ctx.fillStyle = '#414145';
+    ctx.fillRect(x, 5, 1.5, floor);
+    ctx.fillStyle = '#aaaab0';
+    const label = hz < 1000 ? hz + ' Hz' : hz / 1000 + ' kHz';
+    const margin = ctx.measureText(label).width / 2 + 2;
+    ctx.fillText(label, Math.max(margin, Math.min(x, width - margin)), height - 3);
   }
 
-  for (let k = 0; k < K; k++) {
-    const f = s.freqs[k];
-    if (f < 80 || f > 18000) continue;
-    const x = ((Math.log10(f) - fMin) / (fMax - fMin)) * (w - 20) + 10;
-    const norm = Math.pow(Math.abs(s.amps[k]) / maxA, 0.55);
-    const barH = norm * (h - 22);
-    specCtx.strokeStyle = k === s.domMode ? '#f05a24' : '#0f0e12';
-    specCtx.lineWidth = k === s.domMode ? 2.5 : 1.5;
-    specCtx.beginPath();
-    specCtx.moveTo(x, h - 14);
-    specCtx.lineTo(x, h - 14 - barH);
-    specCtx.stroke();
+  const hit = acoustic.lastSpectrum;
+  displayedSpectrum = hit;
+  if (!hit) {
+    $('spec-info').textContent = 'Strike an object to see its resonances.';
+    return;
   }
-
-  // Axis labels
-  specCtx.fillStyle = '#767676';
-  specCtx.font = '9px "IBM Plex Mono", monospace';
-  specCtx.fillText('100 hz', 10, h - 3);
-  specCtx.fillText('1 khz', w * 0.46, h - 3);
-  specCtx.fillText('10 khz', w - 44, h - 3);
-
-  $('spec-info').textContent = `${s.label.toLowerCase()} · ${Math.round(s.domFreq)} hz · Q=${Math.round(s.domQ)} · τ=${s.tauMs.toFixed(2)} ms`;
+  const max = Math.max(1e-9, ...hit.amps.map(Math.abs));
+  hit.freqs.forEach((f, k) => {
+    if (f < 80 || f > 18000) return;
+    const h = (floor - 5) * (Math.abs(hit.amps[k]) / max) ** 0.55;
+    ctx.fillStyle = k === hit.domMode ? '#ff6734' : '#e4e4e6';
+    ctx.fillRect(xAt(f), floor - h, k === hit.domMode ? 5 : 2.5, h);
+  });
+  $('spec-info').textContent = hit.label + ' · ' + Math.round(hit.domFreq) + ' Hz\n' +
+    'Q ' + Math.round(hit.domQ) + ' · Contact ' + hit.tauMs.toFixed(2) + ' ms';
 }
+
+// Keep plot labels at the same readable size as the panel changes shape.
+new ResizeObserver(([entry]) => {
+  const { width, height } = entry.contentRect;
+  if (!width || !height) return;
+  spectrum.canvas.width = Math.round(2 * width);
+  spectrum.canvas.height = Math.round(2 * height);
+  drawSpectrum();
+}).observe(spectrum.canvas);
 
 // ---- Load all Colab-generated FEM + RealImpact neural assets ----
 
@@ -191,7 +193,7 @@ async function loadModelFile(name) {
 }
 
 async function loadAllAssets() {
-  setStatus('loading physics, acoustic models and recordings…');
+  setStatus('Loading acoustic models…');
   // Start the runtime's own streaming fetch alongside the models. A separate
   // preload can download the WASM twice in WebKit.
   const [mj, femMeta, femBin, calMeta, calBin, refMeta, refBin] = await Promise.all([
@@ -201,7 +203,7 @@ async function loadAllAssets() {
     loadModelFile('real_refs.json'), loadModelFile('real_refs.bin'),
   ]);
 
-  setStatus('initializing the physics simulation…');
+  setStatus('Setting up the bench…');
   const fem = unpackFem(femMeta, femBin);
   const cal = new NeuralCalibrator(calMeta, calBin);
   acoustic.setAssets(fem, cal, refMeta, refBin);
@@ -217,405 +219,487 @@ async function loadAllAssets() {
   renderer.registerShards(fem.shards);
 
   populateSpecTable(fem);
-  populateRealImpactAB(refMeta);
+  setupListening(acoustic);
+  // Narrow layouts stack each object's measurements under its name.
+  for (const table of document.querySelectorAll('.scroll-table table')) {
+    const labels = table.tHead.rows[0].cells;
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of row.cells) cell.dataset.label = labels[cell.cellIndex].textContent;
+    }
+  }
   syncMeshesFromPhysics();
+  renderer.resetView(state.scene);
+  renderer.render(0);
+  drawScope(acoustic.lastMeter);
+  drawSpectrum();
+  setStatus('Ready');
+  $('retry-load').hidden = true;
+  $('loading').hidden = true;
+  $('open-listening').disabled = false;
+  $('mute').disabled = false;
+  document.querySelector('.controls').inert = false;
   state.ready = true;
-  document.querySelector('.te-deck').inert = false;
-  setEvent('ready · click any object to enable audio');
-  setStatus(`ready · ${Object.keys(fem.objects).length} fem objects + ${fem.shards.length} shards + realimpact neural calibrator`);
 }
 
 function syncMeshesFromPhysics() {
   for (const rec of physics.bodies.values()) {
-    const pose = physics.getBodyPose(rec.name);
-    if (rec.isShard) {
-      renderer.setShardPose(rec.shardIdx, pose ? pose.pos : [0, 0, -5], pose ? pose.quat : [1, 0, 0, 0], Boolean(pose));
-    } else {
-      renderer.setBodyPose(rec.name, pose ? pose.pos : [0, 0, -5], pose ? pose.quat : [1, 0, 0, 0], Boolean(pose));
-    }
+    renderer.setPose(rec, physics.getBodyPose(rec.name));
   }
 }
-
-// ---- Spec Table & RealImpact Blind A/B UI ----
 
 function populateSpecTable(fem) {
   const tbody = $('spec-tbody');
-  tbody.replaceChildren();
-  for (const [key, o] of Object.entries(fem.objects)) {
-    const tr = document.createElement('tr');
-    const fund = o.n_modes > 0 ? `${Math.round(o.freqs[0])} hz` : 'ultrasonic (pan)';
-    const tensorDesc = o.materials.length > 1
-      ? `coupled ${o.materials.join(' + ')}`
-      : (fem.materials[o.materials[0]]?.kind === 'orthotropic' ? 'orthotropic oak (6×6)' : `isotropic ${o.materials[0]}`);
-    tr.innerHTML = `
-      <td>${o.label.toLowerCase()}</td>
-      <td>${tensorDesc}</td>
-      <td class="num">${o.n_tets} (${o.solver === 'axisym_p2' ? 'p2 mer' : 'p2 tet'})</td>
-      <td class="num">${o.n_modes}</td>
-      <td class="num">${fund}</td>
-      <td class="num">${(o.mass * 1000).toFixed(1)} g</td>`;
-    tbody.append(tr);
+  for (const obj of Object.values(fem.objects)) {
+    const row = tbody.insertRow();
+    const material = obj.materials.length > 1
+      ? 'Coupled ' + obj.materials.join(' + ')
+      : fem.materials[obj.materials[0]]?.kind === 'orthotropic'
+        ? 'Orthotropic oak (6×6)' : 'Isotropic ' + obj.materials[0];
+    const elements = obj.n_tets + (obj.solver === 'axisym_p2' ? ' P2 mer.' : ' P2 tet.');
+    const frequency = obj.n_modes ? Math.round(obj.freqs[0]) + ' Hz' : 'Ultrasonic';
+    const mass = (obj.mass * 1000).toFixed(1) + ' g';
+    for (const value of [obj.label, material, elements, obj.n_modes, frequency, mass]) {
+      row.insertCell().textContent = value;
+    }
   }
 }
 
-const blind = { active: false, refIdx: 0, isReal: false, right: 0, total: 0 };
-
-function populateRealImpactAB(refMeta) {
-  const grid = $('ab-cards');
-  grid.replaceChildren();
-  refMeta.refs.forEach((ref, i) => {
-    const card = document.createElement('div');
-    card.className = 'ab-card';
-    card.innerHTML = `
-      <div class="ab-card-head">
-        <div class="ab-card-title">${ref.title}</div>
-        <span class="ab-card-mat">${ref.material}</span>
-      </div>
-      <div class="ab-card-meta">
-        held-out object · model scores<br>
-        mr-stft: ${ref.mr_stft_base.toFixed(2)} (raw) → <strong>${ref.mr_stft_neural.toFixed(2)}</strong> (neural)<br>
-        log-γ mae: ${ref.log_gamma_base.toFixed(2)} → <strong>${ref.log_gamma_neural.toFixed(2)}</strong>
-      </div>
-      <div class="ab-buttons">
-        <button type="button" class="te-pad accent-black" data-play-real="${i}"><span>real mic</span></button>
-        <button type="button" class="te-pad accent-orange" data-play-sim="${i}"><span>live synth</span></button>
-      </div>
-      <button type="button" class="te-pad" data-play-raw="${i}" style="min-height:30px;font-size:11.5px">
-        <span>raw rayleigh damping</span>
-      </button>`;
-    grid.append(card);
-  });
-
-  grid.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button');
-    if (!btn) return;
-    if (btn.dataset.playReal !== undefined) {
-      const idx = +btn.dataset.playReal;
-      if (await acoustic.playRealRef(idx)) setEvent(`real stanford mic · ${refMeta.refs[idx].title}`);
-    } else if (btn.dataset.playSim !== undefined) {
-      const idx = +btn.dataset.playSim;
-      if (await acoustic.playSimRef(idx, true)) setEvent(`live neural synth · ${refMeta.refs[idx].title}`);
-    } else if (btn.dataset.playRaw !== undefined) {
-      const idx = +btn.dataset.playRaw;
-      if (await acoustic.playSimRef(idx, false)) setEvent(`raw rayleigh damping · ${refMeta.refs[idx].title}`);
-    }
-  });
-
-  $('blind-play').addEventListener('click', async () => {
-    if (!refMeta.refs.length) return;
-    if (!blind.active) {
-      blind.active = true;
-      blind.refIdx = Math.floor(Math.random() * refMeta.refs.length);
-      blind.isReal = Math.random() < 0.5;
-      $('blind-real').disabled = false;
-      $('blind-sim').disabled = false;
-    }
-    const r = refMeta.refs[blind.refIdx];
-    const played = await (blind.isReal ? acoustic.playRealRef(blind.refIdx) : acoustic.playSimRef(blind.refIdx, true));
-    if (!played || !blind.active) return;
-    $('blind-status').textContent = `playing: ${r.title} — real stanford recording or live simulation? (click play to replay)`;
-  });
-
-  const judgeBlind = (guessReal) => {
-    if (!blind.active) return;
-    blind.total++;
-    const correct = guessReal === blind.isReal;
-    if (correct) blind.right++;
-    const r = refMeta.refs[blind.refIdx];
-    const truth = blind.isReal ? 'real stanford recording' : 'live browser simulation';
-    $('blind-status').textContent = `${correct ? 'correct' : 'fooled!'} — that was the ${truth} (${r.title}).`;
-    $('blind-score').textContent = `${blind.right} / ${blind.total}`;
-    blind.active = false;
-    $('blind-real').disabled = true;
-    $('blind-sim').disabled = true;
-  };
-  $('blind-real').addEventListener('click', () => judgeBlind(true));
-  $('blind-sim').addEventListener('click', () => judgeBlind(false));
-}
-
-// ---- Pointer Interaction (Tap / Scrape & Rim-Sing / Grab & Toss) ----
-
+// ---- Playing the bench ----
 const canvas = $('viewport');
-let pointerDown = false;
 let activePointerId = null;
+let pendingTouch = null;
+let nextObject = 0;
 
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-canvas.addEventListener('pointerdown', async (e) => {
-  if (!state.ready || e.button !== 0) return;
-  await acoustic.ensureRunning();
-  pointerDown = true;
-  activePointerId = e.pointerId;
-  canvas.setPointerCapture(e.pointerId);
-
-  const hit = renderer.pick(e.clientX, e.clientY, true);
-  if (!hit) return;
-
-  if (state.tool === 'strike') {
-    const striker = STRIKERS[state.striker];
-    const v = state.strikeVel;
-    const isTable = hit.userData.isTable;
-    const objKey = isTable ? state.table : hit.userData.objKey;
-    const rec = isTable ? null : physics.bodies.get(hit.userData.bodyName);
-    const bodyId = isTable ? 1 : (rec ? rec.audioId : 10);
-    const massA = isTable ? 12.0 : (rec ? rec.mass : 0.25);
-    const effM = (massA * striker.mass) / (massA + striker.mass);
-    const impulse = effM * v * 1.65;
-
-    const sum = acoustic.strikeObject({
-      bodyId,
-      objKey,
-      isTable,
-      localPos: hit.localPosMj,
-      localNormal: hit.localNormMj,
-      impulse,
-      relSpeed: v,
-      otherMat: striker,
-      otherMass: striker.mass,
-      otherRadius: striker.radius,
-      pan: hit.pan,
-      listenerDirLocal: renderer.getListenerDirMj(),
-    });
-
-    renderer.triggerRipple(hit.pointWorld, hit.normalWorld);
-    if (!isTable && rec) {
-      physics.applyUserTapImpulse(rec.name, threePosToMj(hit.pointWorld), threePosToMj(hit.normalWorld), impulse);
-      if (sum) renderer.exciteModeVisual(rec.name, sum.domMode, Math.min(1, v / 2.0));
-    }
-    if (sum) {
-      setEvent(`tap · ${striker.name.toLowerCase()} → ${sum.label.toLowerCase()} (${sum.material.toLowerCase()}) · ${Math.round(sum.domFreq)} hz`);
-      drawSpectrum();
-    }
-  } else if (state.tool === 'scrape') {
-    state.scraping = true;
-    state.lastScrapePt = hit.pointWorld.clone();
-    state.lastScrapeT = performance.now() / 1000;
-  } else if (state.tool === 'grab') {
-    if (!hit.userData.isTable && !hit.userData.isShard) {
-      physics.grabBody = hit.userData.bodyName;
-      state.grabY = Math.max(0.11, hit.pointWorld.y + 0.05);
-      const p = renderer.pickHorizontalPlane(e.clientX, e.clientY, state.grabY);
-      if (p) physics.grabTargetMj = threePosToMj(p);
-      setEvent(`grabbed ${hit.userData.objKey.replace('_', ' ')} — drag & release to drop or toss`);
-    }
+async function startSound() {
+  try {
+    await acoustic.ensureRunning();
+    return true;
+  } catch (error) {
+    console.error('Could not start the audio engine', error);
+    setEvent('Sound is unavailable. Try reloading the bench.', 5000);
+    return false;
   }
-});
+}
 
-canvas.addEventListener('pointermove', (e) => {
-  if (!pointerDown || e.pointerId !== activePointerId || !state.ready) return;
+async function strike(hit) {
+  if (!await startSound()) return;
+  const { isTable, bodyName } = hit.userData;
+  const rec = isTable ? null : physics.bodies.get(bodyName);
+  if (rec && !rec.active) return;
+  const striker = STRIKERS[state.striker];
+  const v = state.strikeVel;
+  const mass = rec?.mass ?? 12;
+  const impulse = mass * striker.mass / (mass + striker.mass) * v * 1.65;
+  const sum = acoustic.strikeObject({
+    bodyId: rec?.audioId ?? 1,
+    objKey: isTable ? state.table : hit.userData.objKey,
+    isTable,
+    localPos: hit.localPosMj,
+    localNormal: hit.localNormMj,
+    impulse,
+    relSpeed: v,
+    otherMat: striker,
+    otherMass: striker.mass,
+    otherRadius: striker.radius,
+    pan: hit.pan,
+    listenerDirLocal: renderer.getListenerDirMj(),
+  });
 
-  if (state.tool === 'grab' && physics.grabBody) {
-    const p = renderer.pickHorizontalPlane(e.clientX, e.clientY, state.grabY);
-    if (p) {
-      // Clamp within extended bench reach
-      p.x = Math.max(-0.32, Math.min(0.32, p.x));
-      p.z = Math.max(-0.26, Math.min(0.26, p.z));
-      physics.grabTargetMj = threePosToMj(p);
-    }
-  } else if (state.tool === 'scrape' && state.scraping) {
-    const hit = renderer.pick(e.clientX, e.clientY, true);
-    const now = performance.now() / 1000;
-    const dt = Math.max(0.004, now - state.lastScrapeT);
-    if (hit && state.lastScrapePt) {
-      const speed = Math.min(2.2, hit.pointWorld.distanceTo(state.lastScrapePt) / dt);
-      const isTable = hit.userData.isTable;
-      const objKey = isTable ? state.table : hit.userData.objKey;
-      const rec = isTable ? null : physics.bodies.get(hit.userData.bodyName);
-      // Detect circling near the upper rim of the wine glass or composite goblet -> Stribeck singing!
-      const isGlassVessel = objKey === 'wine_glass' || objKey === 'composite_goblet';
-      const nearRim = isGlassVessel && hit.localPosMj[2] > 0.045;
-      acoustic.updateScrape({
-        channel: 0,
-        active: speed > 0.006,
-        bodyId: isTable ? 1 : (rec ? rec.audioId : 10),
-        objKey,
-        localPos: hit.localPosMj,
-        speed,
-        normalForce: 1.6,
-        otherMat: STRIKERS[state.striker],
-        pan: hit.pan,
-        singing: nearRim,
-      });
-      if (speed > 0.02) {
-        renderer.triggerRipple(hit.pointWorld, hit.normalWorld);
-        setEvent(nearRim
-          ? `singing rim · stribeck stick-slip on m=2 doublet (${Math.round(acoustic.fem.objects[objKey].freqs[acoustic.fem.objects[objKey].rim_doublet[0] || 0])} hz)`
-          : `scraping · ${STRIKERS[state.striker].name.toLowerCase()} across ${objKey.replace('_', ' ')} (${speed.toFixed(2)} m/s)`);
-      }
-      state.lastScrapePt = hit.pointWorld.clone();
-      state.lastScrapeT = now;
-    } else {
-      acoustic.updateScrape({ channel: 0, active: false });
-    }
+  renderer.triggerRipple(hit.pointWorld, hit.normalWorld);
+  if (rec) {
+    physics.applyUserTapImpulse(rec.name, threePosToMj(hit.pointWorld), threePosToMj(hit.normalWorld), impulse);
+    if (sum) renderer.exciteModeVisual(rec.name, sum.domMode, Math.min(1, v / 2));
   }
-});
+  if (sum) {
+    const frequency = sum.domFreq ? '  ·  ' + Math.round(sum.domFreq) + ' Hz' : '';
+    setEvent(striker.name + '  →  ' + sum.label + frequency);
+    drawSpectrum();
+  }
+}
 
-const endPointer = (e) => {
-  if (!pointerDown || (e && e.pointerId !== activePointerId)) return;
-  pointerDown = false;
+function endPointer(event) {
+  if (event && event.pointerId !== activePointerId) return;
+  if (event?.type === 'pointerup' && pendingTouch) strike(pendingTouch);
+  pendingTouch = null;
   activePointerId = null;
   if (state.scraping) {
     state.scraping = false;
     acoustic.updateScrape({ channel: 0, active: false });
   }
   if (physics.grabBody) {
-    setEvent(`released ${physics.grabBody.replace('_', ' ')}`);
     physics.grabBody = null;
+    state.grabOffset = null;
+    canvas.style.cursor = 'grab';
   }
-};
-canvas.addEventListener('pointerup', endPointer);
-canvas.addEventListener('pointercancel', endPointer);
+}
 
-// ---- UI Control Wiring ----
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => {
+  if (!state.ready || e.button !== 0) return;
+  if (!e.isPrimary) {
+    // Two fingers belong to OrbitControls. Don't also drag or hit an object.
+    endPointer();
+    return;
+  }
+  const hit = renderer.pick(e.clientX, e.clientY, state.tool !== 'grab');
+  if (!hit) return;
+  activePointerId = e.pointerId;
+  canvas.setPointerCapture(e.pointerId);
+  if (state.tool === 'strike') {
+    if (e.pointerType === 'touch') pendingTouch = hit;
+    else strike(hit);
+    return;
+  }
+  startSound();
+  if (state.tool === 'scrape') {
+    state.scraping = true;
+    state.lastScrapePt = hit.pointWorld;
+    state.lastScrapeT = performance.now() / 1000;
+  } else {
+    // Lift straight up. Preserve the pointer's offset from the object center
+    // so grabbing the edge doesn't pull the object across the tabletop.
+    const target = hit.mesh.position.clone();
+    target.y = Math.max(0.11, target.y + 0.06);
+    state.grabPlaneY = hit.pointWorld.y;
+    state.grabOffset = target.clone().sub(hit.pointWorld);
+    physics.grabBody = hit.userData.bodyName;
+    physics.grabTargetMj = threePosToMj(target);
+    canvas.style.cursor = 'grabbing';
+    setEvent('Release to drop or toss the object');
+  }
+});
 
-function bindToggleGroup(containerId, attr, onSelect) {
-  const el = $(containerId);
-  el.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button');
-    if (!btn || !btn.dataset[attr]) return;
-    await acoustic.ensureRunning();
-    for (const b of el.querySelectorAll('button')) {
-      b.setAttribute('aria-pressed', String(b === btn));
+function updateCursor(event) {
+  if (!state.ready || event.pointerType !== 'mouse') return;
+  if (event.buttons === 2) {
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  const hit = renderer.pick(event.clientX, event.clientY, state.tool !== 'grab');
+  const cursor = state.tool === 'grab' ? 'grab' : 'crosshair';
+  canvas.style.cursor = hit ? cursor : 'default';
+}
+
+canvas.addEventListener('pointermove', e => {
+  if (activePointerId === null) return updateCursor(e);
+  if (e.pointerId !== activePointerId) return;
+  if (physics.grabBody) {
+    const p = renderer.pickHorizontalPlane(e.clientX, e.clientY, state.grabPlaneY);
+    if (p) {
+      p.add(state.grabOffset);
+      p.x = Math.max(-0.32, Math.min(0.32, p.x));
+      p.z = Math.max(-0.26, Math.min(0.26, p.z));
+      physics.grabTargetMj = threePosToMj(p);
     }
-    onSelect(btn.dataset[attr]);
+  } else if (state.scraping) {
+    const hit = renderer.pick(e.clientX, e.clientY);
+    const now = performance.now() / 1000;
+    if (!hit) {
+      acoustic.updateScrape({ channel: 0, active: false });
+      state.lastScrapePt = null;
+      return;
+    }
+    const dt = Math.max(0.004, now - state.lastScrapeT);
+    const speed = state.lastScrapePt ? Math.min(2.2, hit.pointWorld.distanceTo(state.lastScrapePt) / dt) : 0;
+    const { isTable, bodyName } = hit.userData;
+    const key = isTable ? state.table : hit.userData.objKey;
+    const obj = isTable ? acoustic.fem.tables[key] : acoustic.fem.objects[key];
+    const nearRim = (key === 'wine_glass' || key === 'composite_goblet') && hit.localPosMj[2] > 0.045;
+    acoustic.updateScrape({
+      channel: 0,
+      active: speed > 0.006,
+      bodyId: isTable ? 1 : physics.bodies.get(bodyName).audioId,
+      objKey: key,
+      localPos: hit.localPosMj,
+      speed,
+      normalForce: 1.6,
+      otherMat: STRIKERS[state.striker],
+      pan: hit.pan,
+      singing: nearRim,
+    });
+    if (speed > 0.02) {
+      renderer.triggerRipple(hit.pointWorld, hit.normalWorld);
+      setEvent(nearRim
+        ? 'Singing rim · ' + Math.round(obj.freqs[obj.rim_doublet?.[0] || 0]) + ' Hz'
+        : STRIKERS[state.striker].name + ' across ' + obj.label, 1000);
+    }
+    state.lastScrapePt = hit.pointWorld;
+    state.lastScrapeT = now;
+  }
+});
+
+for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(event, endPointer);
+}
+canvas.addEventListener('pointerup', updateCursor);
+window.addEventListener('blur', () => endPointer());
+
+// ---- Scene, tool and sound controls ----
+const sceneButtons = [...$('scene-buttons').querySelectorAll('button')];
+const tools = [...$('tool-buttons').querySelectorAll('button')];
+const touch = matchMedia('(pointer: coarse)');
+
+function bindGroup(id, key, select) {
+  const group = $(id);
+  group.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || !state.ready) return;
+    for (const option of group.querySelectorAll('button')) {
+      option.setAttribute('aria-pressed', String(option === button));
+    }
+    state[key] = button.dataset[key];
+    select?.(state[key]);
   });
 }
 
-bindToggleGroup('scene-buttons', 'scene', (sceneKey) => {
-  state.scene = sceneKey;
+function loadScene() {
+  endPointer();
   acoustic.clearAll();
-  physics.loadScene(sceneKey);
+  acoustic.lastSpectrum = null;
+  drawSpectrum();
+  physics.loadScene(state.scene);
   syncMeshesFromPhysics();
-  setEvent(`scene · ${SCENES[sceneKey].label.toLowerCase()}`);
+  renderer.resetView(state.scene);
+  renderer.render(0);
+  nextObject = 0;
+  $('btn-shatter').disabled = false;
+  $('event-badge').hidden = true;
+}
+
+bindGroup('scene-buttons', 'scene', key => {
+  // Bowl scenes begin with marbles in mid-air, so start audio on selection.
+  startSound();
+  const index = sceneButtons.findIndex(button => button.dataset.scene === key);
+  $('scene-number').textContent = 'Scene 0' + (index + 1);
+  $('scene-name').textContent = SCENES[key].label;
+  if ($('scene-buttons').matches(':popover-open')) $('scene-buttons').hidePopover();
+  loadScene();
 });
 
-bindToggleGroup('tool-buttons', 'tool', (tool) => {
-  state.tool = tool;
-  acoustic.clearScrapes();
-  physics.grabBody = null;
-  canvas.style.cursor = tool === 'grab' ? 'grab' : 'crosshair';
+function stepScene(delta) {
+  const i = sceneButtons.findIndex(button => button.dataset.scene === state.scene);
+  sceneButtons[(i + delta + sceneButtons.length) % sceneButtons.length].click();
+}
+
+$('scene-prev').addEventListener('click', () => stepScene(-1));
+$('scene-next').addEventListener('click', () => stepScene(1));
+
+function updateHint() {
   const hints = {
-    strike: 'click any object or tabletop to strike · right-drag to orbit · scroll to zoom',
-    scrape: 'drag smoothly across any surface to scrape · circle the wine glass rim to make it sing',
-    grab: 'left-drag any object to lift, swirl, drop, or toss onto the bench · drop wine glass high to shatter',
+    strike: (touch.matches ? 'Tap' : 'Click') + ' an object to strike',
+    scrape: 'Drag across a surface to scrape',
+    grab: 'Drag to lift, release to drop',
   };
-  $('stage-hint').textContent = hints[tool];
+  $('tool-hint').textContent = hints[state.tool];
+  $('input-icon').setAttribute('href', touch.matches ? '#touch' : '#mouse');
+  $('orbit-hint').textContent = touch.matches ? 'Two fingers to orbit' : 'Right-drag to orbit';
+  $('zoom-hint').textContent = touch.matches ? 'Pinch to zoom' : 'Scroll to zoom';
+}
+touch.addEventListener('change', updateHint);
+updateHint();
+
+bindGroup('tool-buttons', 'tool', tool => {
+  endPointer();
+  acoustic.clearScrapes();
+  canvas.style.cursor = tool === 'grab' ? 'grab' : 'crosshair';
+  $('event-badge').hidden = true;
+  updateHint();
 });
 
-bindToggleGroup('striker-buttons', 'striker', (s) => {
-  state.striker = s;
-  setEvent(`striker · ${STRIKERS[s].name.toLowerCase()} (E=${(STRIKERS[s].E / 1e9).toFixed(1)} gpa)`);
-});
-
-bindToggleGroup('table-buttons', 'table', (t) => {
-  state.table = t;
-  physics.tableKey = t;
-  renderer.setTableMaterial(t);
-  setEvent(`tabletop · ${acoustic.fem.tables[t].label.toLowerCase()}`);
+bindGroup('striker-buttons', 'striker');
+bindGroup('table-buttons', 'table', table => {
+  physics.tableKey = table;
+  renderer.setTableMaterial(table);
 });
 
 $('btn-pour').addEventListener('click', async () => {
-  if (!state.ready) return;
-  await acoustic.ensureRunning();
+  if (!await startSound()) return;
   physics.pourMarbles();
-  setEvent('pouring 12 steel bearings & glass marbles…');
+  setEvent('Pouring 12 steel and glass marbles');
+});
+$('btn-drop-glass').addEventListener('click', async () => {
+  if (!await startSound()) return;
+  physics.dropWineGlass();
+  $('btn-shatter').disabled = false;
+  setEvent('Dropping a wine glass from 44 cm');
 });
 
-$('btn-drop-glass').addEventListener('click', async () => {
-  if (!state.ready) return;
-  await acoustic.ensureRunning();
-  physics.dropWineGlass();
-  setEvent('dropping crystal wine glass from 44 cm…');
-});
+function onShatter() {
+  $('btn-shatter').disabled = true;
+  setEvent('Crystal shattered into ' + acoustic.fem.shards.length + ' ringing pieces');
+}
 
 $('btn-shatter').addEventListener('click', async () => {
-  if (!state.ready) return;
-  await acoustic.ensureRunning();
-  const ok = physics.shatterWineGlass(acoustic, renderer.getListenerDirMj(), 1.25);
-  if (ok) setEvent('shattered crystal wine glass into 22 independently ringing 3d p2 shards');
+  if (!await startSound()) return;
+  if (physics.shatterWineGlass(acoustic, renderer.getListenerDirMj(), 1.25)) onShatter();
+});
+$('btn-reset').addEventListener('click', () => {
+  loadScene();
+  setEvent('Scene reset', 1200);
 });
 
-$('btn-reset').addEventListener('click', async () => {
-  if (!state.ready) return;
-  acoustic.clearAll();
-  physics.loadScene(state.scene);
-  syncMeshesFromPhysics();
-  setEvent('bench reset');
+for (const [id, key] of [['tog-neural', 'useNeural'], ['tog-pan', 'usePan'], ['tog-modes', 'showHeatmap']]) {
+  $(id).addEventListener('click', () => {
+    state[key] = !state[key];
+    $(id).setAttribute('aria-pressed', String(state[key]));
+    if (key === 'showHeatmap') renderer.setShowHeatmap(state[key]);
+    else acoustic.setConfig({ [key]: state[key] });
+  });
+}
+
+function bindSlider(id, key, display, format) {
+  const input = $(id);
+  function update() {
+    const value = input.valueAsNumber;
+    state[key] = value;
+    const label = format(value);
+    $(display).textContent = label;
+    input.setAttribute('aria-valuetext', label);
+    input.style.setProperty('--amount', 100 * (value - input.min) / (input.max - input.min) + '%');
+    if (key === 'roomMix') acoustic.setConfig({ roomMix: value });
+  }
+  input.addEventListener('input', update);
+  update();
+}
+bindSlider('strike-vel', 'strikeVel', 'vel-out', value => value.toFixed(2) + ' m/s');
+bindSlider('room-mix', 'roomMix', 'room-out', value => Math.round(value * 100) + '%');
+
+function toggleMute() {
+  acoustic.setMuted(!acoustic.muted);
+  const mute = $('mute');
+  const action = acoustic.muted ? 'Unmute sound' : 'Mute sound';
+  mute.setAttribute('aria-pressed', String(acoustic.muted));
+  mute.title = action + ' (M)';
+  mute.querySelector('use').setAttribute('href', acoustic.muted ? '#silent' : '#speaker');
+  $('listen-unmute').hidden = !acoustic.muted;
+  if ($('real-vs-sim').open) $('blind-play').focus({ preventScroll: true });
+  else setEvent(acoustic.muted ? 'Sound muted' : 'Sound on', 1200);
+}
+$('mute').addEventListener('click', toggleMute);
+$('listen-unmute').addEventListener('click', toggleMute);
+
+if (document.fullscreenEnabled) {
+  const full = $('fullscreen');
+  full.hidden = false;
+  full.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setEvent('Fullscreen is unavailable');
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const active = Boolean(document.fullscreenElement);
+    full.querySelector('use').setAttribute('href', active ? '#shrink' : '#expand');
+    full.title = active ? 'Exit fullscreen' : 'Enter fullscreen';
+    full.setAttribute('aria-label', full.title);
+  });
+}
+
+// Settings and the monitor are non-modal so adjustments can be auditioned.
+const panels = { settings: $('adjust'), analysis: $('monitor') };
+function showPanel(name) {
+  $('monitor').title = name === 'analysis' ? 'Hide resonances' : 'Show resonances';
+  for (const [id, trigger] of Object.entries(panels)) {
+    const open = id === name;
+    $(id).hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) $(id).querySelector('[data-close]').focus({ preventScroll: true });
+  }
+  // Update the projection in the same event as the layout. A quick second
+  // tap can arrive before the ResizeObserver runs on the next frame.
+  if (state.ready) {
+    renderer.resize();
+    renderer.render(0);
+  }
+}
+for (const [id, trigger] of Object.entries(panels)) {
+  trigger.addEventListener('click', () => showPanel($(id).hidden ? id : null));
+  $(id).querySelector('[data-close]').addEventListener('click', () => {
+    showPanel(null);
+    trigger.focus();
+  });
+}
+
+for (const [id, opener] of [['about', 'open-about'], ['real-vs-sim', 'open-listening']]) {
+  const dialog = $(id);
+  $(opener).addEventListener('click', () => {
+    endPointer();
+    showPanel(null);
+    acoustic.clearAll();
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  });
+  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+  });
+}
+$('open-about').disabled = false;
+
+const shortcuts = { p: 'btn-pour', d: 'btn-drop-glass', s: 'btn-shatter', r: 'btn-reset', m: 'mute' };
+window.addEventListener('keydown', event => {
+  if (!state.ready || event.altKey || event.metaKey || event.ctrlKey || event.repeat ||
+      document.querySelector('dialog[open], :popover-open')) return;
+  const key = event.key.toLowerCase();
+  if (key === 'escape') {
+    const panel = Object.keys(panels).find(id => !$(id).hidden);
+    if (panel) $(panel).querySelector('[data-close]').click();
+    return;
+  }
+  if (event.target.matches('input, textarea, select, [contenteditable]')) return;
+
+  if (key === 'arrowleft' || key === 'arrowright') stepScene(key === 'arrowleft' ? -1 : 1);
+  else if (key === '1' || key === '2' || key === '3') tools[Number(key) - 1].click();
+  else if (key === ' ' && !event.target.closest('button, a, summary')) {
+    const targets = [...renderer.bodyMeshes.values()]
+      .filter(({ mesh }) => mesh.visible && mesh.position.y >= -0.05)
+      .map(({ mesh }) => mesh.userData.bodyName);
+    if (targets.length) {
+      const hit = renderer.targetBody(targets[nextObject++ % targets.length]);
+      if (hit) strike(hit);
+    }
+  } else if (Object.hasOwn(shortcuts, key)) {
+    const button = $(shortcuts[key]);
+    if (!button.disabled) {
+      button.click();
+      button.classList.add('pressed');
+      setTimeout(() => button.classList.remove('pressed'), 150);
+    }
+  } else return;
+  event.preventDefault();
 });
 
-$('tog-neural').addEventListener('click', (e) => {
-  state.useNeural = !state.useNeural;
-  e.currentTarget.setAttribute('aria-pressed', String(state.useNeural));
-  acoustic.setConfig({ useNeural: state.useNeural });
-  setEvent(state.useNeural ? 'realimpact neural calibrator enabled' : 'raw uncalibrated rayleigh fem');
-});
+acoustic.onMeter = drawScope;
 
-$('tog-pan').addEventListener('click', (e) => {
-  state.usePan = !state.usePan;
-  e.currentTarget.setAttribute('aria-pressed', String(state.usePan));
-  acoustic.setConfig({ usePan: state.usePan });
-  setEvent(state.usePan ? 'pan acceleration noise + hertzian transient on' : 'pure modal resonators only');
-});
-
-$('tog-modes').addEventListener('click', (e) => {
-  state.showHeatmap = !state.showHeatmap;
-  e.currentTarget.setAttribute('aria-pressed', String(state.showHeatmap));
-  renderer.setShowHeatmap(state.showHeatmap);
-});
-
-$('strike-vel').addEventListener('input', (e) => {
-  state.strikeVel = +e.target.value;
-  $('vel-out').textContent = `${state.strikeVel.toFixed(2)} m/s`;
-});
-
-$('room-mix').addEventListener('input', (e) => {
-  state.roomMix = +e.target.value;
-  $('room-out').textContent = `${Math.round(state.roomMix * 100)}%`;
-  acoustic.setConfig({ roomMix: state.roomMix });
-});
-
-// Keyboard shortcuts (P = pour, D = drop glass, S = shatter, R = reset)
-window.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  const k = e.key.toLowerCase();
-  if (k === 'p') $('btn-pour').click();
-  else if (k === 'd') $('btn-drop-glass').click();
-  else if (k === 's') $('btn-shatter').click();
-  else if (k === 'r') $('btn-reset').click();
-});
-
-acoustic.onMeter = (m) => drawScope(m);
-
-// ---- Main 60 Hz Render + 500 Hz MuJoCo Physics Loop ----
-
+// ---- Render and fixed-step MuJoCo simulation ----
 let lastFrame = performance.now() / 1000;
 let accum = 0;
-
 function tick() {
   const now = performance.now() / 1000;
   const dt = Math.min(0.04, Math.max(0.001, now - lastFrame));
   lastFrame = now;
-
-  if (state.ready) {
+  if (!document.querySelector('dialog[open]')) {
     accum += dt;
-    const maxSub = 10; // cap substeps if tab paused
-    let nSub = Math.min(maxSub, Math.floor(accum / physics.dt));
+    const nSub = Math.min(10, Math.floor(accum / physics.dt));
     if (nSub > 0) {
       accum -= nSub * physics.dt;
       if (accum > 0.03) accum = 0;
-      physics.step(nSub, acoustic, renderer.getListenerDirMj(), (ev) => {
-        if (ev.type === 'shatter') {
-          setEvent(`impact fracture · shattered into 22 ringing 3d shards (J=${ev.impulse.toFixed(2)} n·s)`);
-        } else if (ev.type === 'impact' && ev.summary) {
-          renderer.exciteModeVisual(ev.bodyName, ev.summary.domMode, Math.min(1, ev.relSpeed / 2.2));
-          drawSpectrum();
+      physics.step(nSub, acoustic, renderer.getListenerDirMj(), event => {
+        if (event.type === 'shatter') onShatter();
+        else if (event.type === 'impact' && event.summary) {
+          renderer.exciteModeVisual(event.bodyName, event.summary.domMode, Math.min(1, event.relSpeed / 2.2));
         }
       });
       syncMeshesFromPhysics();
+      if (acoustic.lastSpectrum !== displayedSpectrum) drawSpectrum();
     }
+    renderer.render(dt);
   }
-
-  renderer.render(dt);
   requestAnimationFrame(tick);
 }
 

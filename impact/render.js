@@ -1,105 +1,7 @@
-// Impact — Three.js PBR Light-Studio Renderer (Teenage Engineering aesthetic)
-//
-// Bright #f5f5f5 cyclorama sweep, RoomEnvironment studio softbox reflections,
-// physical refractive crystal glass, brushed brass & forged steel, glazed
-// stoneware ceramic, procedural white oak grain & honed Carrara marble,
-// composite multi-material sub-meshes, 22 Voronoi glass shards, and optional
-// live 3D FEM eigenmode heatmap overlay.
-
+// Impact — interactive 3D acoustic bench
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-
-// ---- Procedural PBR textures (zero external image assets) ----
-
-function makeWoodTexture(seed = 1, dark = false) {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 512;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(512, 512);
-  const d = img.data;
-  for (let y = 0; y < 512; y++) {
-    for (let x = 0; x < 512; x++) {
-      const u = x / 512, v = y / 512;
-      // Subtle quarter-sawn straight grain with fine wood pores
-      const warp = Math.sin(u * 4.5 + seed) * 0.045 + Math.sin(u * 11 + v * 2.5) * 0.018;
-      const ring = Math.sin((v * 22 + warp * 10) * Math.PI);
-      const fine = Math.sin((v * 165 + u * 6) * Math.PI) * 0.14;
-      const t = Math.max(0, Math.min(1, 0.52 + 0.30 * ring + fine));
-      const idx = (y * 512 + x) * 4;
-      if (dark) {
-        // Rich oiled smoked oak / walnut for movable wood objects & hammer handle
-        d[idx] = Math.round(112 + t * 52);
-        d[idx + 1] = Math.round(74 + t * 38);
-        d[idx + 2] = Math.round(44 + t * 24);
-      } else {
-        // Pale Scandinavian ash/oak workbench
-        d[idx] = Math.round(202 + t * 30);
-        d[idx + 1] = Math.round(176 + t * 28);
-        d[idx + 2] = Math.round(142 + t * 26);
-      }
-      d[idx + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
-
-function makeMarbleTexture() {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 512;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(512, 512);
-  const d = img.data;
-  for (let y = 0; y < 512; y++) {
-    for (let x = 0; x < 512; x++) {
-      const u = x / 512, v = y / 512;
-      const n1 = Math.sin(u * 9 + v * 11 + Math.sin(u * 17 - v * 13) * 1.4);
-      const n2 = Math.sin(u * 23 - v * 19 + n1 * 2.1);
-      const vein = Math.pow(Math.abs(Math.sin((u * 4.5 + v * 3.2 + n1 * 0.35 + n2 * 0.12) * Math.PI)), 0.22);
-      const lum = Math.round(212 + vein * 34);
-      const idx = (y * 512 + x) * 4;
-      d[idx] = lum;
-      d[idx + 1] = lum - 1;
-      d[idx + 2] = lum + 2;
-      d[idx + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
-
-function makeBrushedTexture() {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 256;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(256, 256);
-  const d = img.data;
-  let s = 1337;
-  for (let y = 0; y < 256; y++) {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    const rowBase = 115 + ((s >>> 24) & 63);
-    for (let x = 0; x < 256; x++) {
-      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-      const v = Math.min(255, Math.max(0, rowBase + (((s >>> 24) & 31) - 16)));
-      const idx = (y * 256 + x) * 4;
-      d[idx] = d[idx + 1] = d[idx + 2] = v;
-      d[idx + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
+import { lightStudio, studioMaterials, roundedBox, displayGeometry, contactShadows } from './studio.js';
 
 // Convert MuJoCo Z-up coordinates (x, y, z) -> Three.js Y-up (x, z, -y)
 export function mjPosToThree(x, y, z, out = new THREE.Vector3()) {
@@ -155,86 +57,47 @@ function buildFemGeometry(posZup, tris, vmat = null) {
 }
 
 export class StudioRenderer {
-  constructor(canvas) {
+  constructor(canvas, frame) {
     this.canvas = canvas;
+    this.frame = frame;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xf5f5f5);
-
-    // Soft studio softbox environment reflections (critical for glass & brushed metal!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.035);
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.92;
-    pmrem.dispose();
-
-    this.camera = new THREE.PerspectiveCamera(34, 1, 0.02, 20);
-    this.camera.position.set(0.0, 0.34, 0.62);
+    lightStudio(this.scene, this.renderer);
+    this.camera = new THREE.PerspectiveCamera(24, 1, 0.02, 20);
+    this.camera.position.set(0, 0.5, 1.3);
 
     this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.target.set(0, 0.08, 0);
+    this.controls.target.set(0, 0.048, 0);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
     this.controls.minDistance = 0.22;
-    this.controls.maxDistance = 1.45;
+    this.controls.maxDistance = 2.1;
+    this.controls.enablePan = false;
+    this.controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
     this.controls.maxPolarAngle = Math.PI * 0.485;
-    // Reserve left-click/drag for acoustic interaction; right/middle-drag orbits!
+    // Reserve left-click and one-finger drag for playing the bench.
     this.controls.mouseButtons = {
       LEFT: null,
       MIDDLE: THREE.MOUSE.DOLLY,
       RIGHT: THREE.MOUSE.ROTATE,
     };
     this.controls.update();
+    this.controls.addEventListener('change', () => { this.viewChanged = true; });
+    this.poseChanged = true;
+    this.viewChanged = true;
 
-    // Studio key + fill + rim lighting
-    const hemi = new THREE.HemisphereLight(0xffffff, 0xe2e2e0, 0.55);
-    this.scene.add(hemi);
+    this.mats = studioMaterials();
+    for (const mat of Object.values(this.mats)) mat.envMap = this.scene.environment;
+    this.drawShadows = contactShadows(this.renderer, this.scene, this.mats);
 
-    const key = new THREE.DirectionalLight(0xfffcf5, 1.55);
-    key.position.set(0.7, 1.45, 0.85);
-    key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
-    key.shadow.camera.near = 0.2;
-    key.shadow.camera.far = 4.0;
-    const d = 0.48;
-    key.shadow.camera.left = -d;
-    key.shadow.camera.right = d;
-    key.shadow.camera.top = d;
-    key.shadow.camera.bottom = -d;
-    key.shadow.bias = -0.0004;
-    key.shadow.radius = 3.2;
-    this.scene.add(key);
-
-    const rim = new THREE.DirectionalLight(0xeef5ff, 0.65);
-    rim.position.set(-0.9, 0.7, -0.75);
-    this.scene.add(rim);
-
-    // Seamless cyclorama floor shadow catcher underneath tabletop
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 8),
-      new THREE.ShadowMaterial({ opacity: 0.14 })
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.033;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-
-    // Shared PBR material library
-    this.woodTex = makeWoodTexture(2, false);
-    this.darkWoodTex = makeWoodTexture(7, true);
-    this.marbleTex = makeMarbleTexture();
-    this.brushedTex = makeBrushedTexture();
-    this.mats = this._buildMaterials();
-
-    // Tabletop mesh
     this.tableMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.56, 0.032, 0.44),
+      roundedBox(0.56, 0.032, 0.44, 0.004),
       this.mats.table_oak
     );
     this.tableMesh.position.set(0, -0.016, 0);
@@ -243,22 +106,17 @@ export class StudioRenderer {
     this.tableMesh.userData = { isTable: true, key: 'table_oak' };
     this.scene.add(this.tableMesh);
 
-    // Subtle tabletop bevel rim hairline
-    const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.5606, 0.0326, 0.4406)),
-      new THREE.LineBasicMaterial({ color: 0x0f0e12, transparent: true, opacity: 0.12 })
-    );
-    this.tableMesh.add(edges);
-
     // Dynamic object groups
-    this.bodyMeshes = new Map(); // name -> { mesh, objKey, basePos, visModes, activeMode, modeAmp, modePhase }
+    this.bodyMeshes = new Map();
     this.shardMeshes = [];
     this.showHeatmap = false;
+    this.modesChanging = false;
+    this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
-    // Contact ripple ring (TE orange #f05a24)
+    // Contact marker
     this.ripple = new THREE.Mesh(
-      new THREE.RingGeometry(0.004, 0.008, 32),
-      new THREE.MeshBasicMaterial({ color: 0xf05a24, transparent: true, opacity: 0, side: THREE.DoubleSide, depthTest: false })
+      new THREE.RingGeometry(0.0068, 0.008, 64),
+      new THREE.MeshBasicMaterial({ color: 0xff6734, toneMapped: false, transparent: true, opacity: 0, side: THREE.DoubleSide, depthTest: false })
     );
     this.ripple.renderOrder = 10;
     this.scene.add(this.ripple);
@@ -266,101 +124,60 @@ export class StudioRenderer {
 
     // Raycaster
     this.raycaster = new THREE.Raycaster();
+    this.posePosition = new THREE.Vector3();
+    this.poseRotation = new THREE.Quaternion();
+    canvas.addEventListener('webglcontextrestored', () => { this.poseChanged = true; });
     this.resize();
-    new ResizeObserver(() => this.resize()).observe(canvas);
+    const resize = new ResizeObserver(() => this.resize());
+    resize.observe(canvas);
+    resize.observe(frame);
   }
 
-  _buildMaterials() {
-    return {
-      glass: new THREE.MeshPhysicalMaterial({
-        color: 0xf4faff,
-        transmission: 0.94,
-        opacity: 1,
-        transparent: true,
-        roughness: 0.025,
-        metalness: 0.0,
-        ior: 1.52,
-        thickness: 0.018,
-        attenuationColor: new THREE.Color(0xb0d0e2),
-        attenuationDistance: 0.18,
-        specularIntensity: 1.0,
-        envMapIntensity: 1.65,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
-        side: THREE.DoubleSide,
-      }),
-      glass_marble: new THREE.MeshPhysicalMaterial({
-        color: 0xeef8fc,
-        transmission: 0.92,
-        transparent: true,
-        roughness: 0.02,
-        ior: 1.54,
-        thickness: 0.024,
-        attenuationColor: new THREE.Color(0x98c9dc),
-        attenuationDistance: 0.09,
-        envMapIntensity: 1.5,
-        clearcoat: 1.0,
-      }),
-      ceramic: new THREE.MeshPhysicalMaterial({
-        color: 0xf2efe9,
-        roughness: 0.18,
-        metalness: 0.0,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.12,
-      }),
-      brass: new THREE.MeshStandardMaterial({
-        color: 0xd9b366,
-        metalness: 0.92,
-        roughness: 0.24,
-        roughnessMap: this.brushedTex,
-      }),
-      steel: new THREE.MeshStandardMaterial({
-        color: 0xcbd0d6,
-        metalness: 0.96,
-        roughness: 0.16,
-        roughnessMap: this.brushedTex,
-      }),
-      oak: new THREE.MeshStandardMaterial({
-        map: this.darkWoodTex,
-        roughness: 0.56,
-        metalness: 0.0,
-      }),
-      table_oak: new THREE.MeshStandardMaterial({
-        map: this.woodTex,
-        roughness: 0.66,
-        metalness: 0.0,
-      }),
-      table_marble: new THREE.MeshStandardMaterial({
-        map: this.marbleTex,
-        roughness: 0.26,
-        metalness: 0.02,
-      }),
-      table_steel: new THREE.MeshStandardMaterial({
-        color: 0xb9bfc7,
-        metalness: 0.88,
-        roughness: 0.30,
-        roughnessMap: this.brushedTex,
-      }),
-      table_glass: new THREE.MeshPhysicalMaterial({
-        color: 0xf3fafc,
-        transmission: 0.84,
-        transparent: true,
-        roughness: 0.06,
-        ior: 1.5,
-        thickness: 0.016,
-        attenuationColor: new THREE.Color(0xdceff2),
-        attenuationDistance: 0.25,
-      }),
-      heatmap: new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.38,
-        metalness: 0.08,
-        side: THREE.DoubleSide,
-      }),
+  resetView(sceneKey) {
+    // Look into bowls from above so the marbles remain visible after landing.
+    const angles = {
+      showcase: [22, -16],
+      composites: [28, -14],
+      bowl_pour: [52, -12],
+      oak_bowl: [49, -14],
     };
+    const [elevation, azimuth] = angles[sceneKey];
+    const radians = THREE.MathUtils.degToRad;
+    this.controls.enableDamping = false;
+    this.controls.update(); // flush any residual orbit motion
+    this.controls.enableDamping = true;
+    this.camera.position.setFromSphericalCoords(1.4, radians(90 - elevation), radians(azimuth))
+      .add(this.controls.target);
+    this.controls.update();
+    this.camera.updateMatrixWorld();
+
+    // Fit the resting composition once. Flying objects should never move
+    // the camera, and a resize should preserve the user's orbit and zoom.
+    this.bounds = new THREE.Box2();
+    const include = mesh => {
+      const box = new THREE.Box3().setFromObject(mesh);
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) {
+            const p = new THREE.Vector3(x, y, z).applyMatrix4(this.camera.matrixWorldInverse);
+            this.bounds.expandByPoint(new THREE.Vector2(-p.x / p.z, -p.y / p.z));
+          }
+        }
+      }
+    };
+    include(this.tableMesh);
+    for (const rec of this.bodyMeshes.values()) {
+      rec.modeAmp = 0;
+      rec.activeMode = 0;
+      if (rec.mesh.visible && rec.objData.n_modes) include(rec.mesh);
+    }
+    this.modesChanging = this.showHeatmap;
+    this.rippleAge = 10;
+    this.resize();
   }
 
   setTableMaterial(tableKey) {
+    this.viewChanged = true;
     this.tableMesh.material = this.mats[tableKey] || this.mats.table_oak;
     this.tableMesh.userData.key = tableKey;
   }
@@ -380,7 +197,8 @@ export class StudioRenderer {
   clearBodies() {
     for (const rec of this.bodyMeshes.values()) {
       this.scene.remove(rec.mesh);
-      rec.mesh.geometry.dispose();
+      rec.femGeo.dispose();
+      if (rec.surface !== rec.femGeo) rec.surface.dispose();
     }
     this.bodyMeshes.clear();
     for (const m of this.shardMeshes) {
@@ -393,20 +211,24 @@ export class StudioRenderer {
   registerBody(bodyName, objKey, objData) {
     const geo = buildFemGeometry(objData._meshPos, objData._meshTris, objData._meshVmat);
     const mat = this.materialForObject(objKey);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = true;
+    const surface = displayGeometry(objData, objKey) || geo;
+    const mesh = new THREE.Mesh(surface, mat);
+    mesh.layers.enable(1);
+    mesh.castShadow = mat !== this.mats.glass;
     mesh.receiveShadow = true;
     mesh.userData = { bodyName, objKey, isTable: false };
     this.scene.add(mesh);
     this.bodyMeshes.set(bodyName, {
       mesh,
       origMat: mat,
+      surface,
+      femGeo: geo,
       objKey,
       objData,
       basePos: Float32Array.from(geo.attributes.position.array),
       activeMode: 0,
       modeAmp: 0,
-      modeFreq: 400,
+      lastVisMode: -1,
       t0: 0,
     });
     return mesh;
@@ -418,7 +240,7 @@ export class StudioRenderer {
       const sh = shardsData[i];
       const geo = buildFemGeometry(sh._meshPos, sh._meshTris);
       const mesh = new THREE.Mesh(geo, this.mats.glass);
-      mesh.castShadow = true;
+      mesh.layers.enable(1);
       mesh.receiveShadow = false;
       mesh.visible = false;
       mesh.userData = { bodyName: `shard_${i}`, shardIdx: i, isShard: true };
@@ -427,22 +249,22 @@ export class StudioRenderer {
     }
   }
 
-  setBodyPose(bodyName, posMj, quatMj, visible = true) {
-    const rec = this.bodyMeshes.get(bodyName);
-    if (!rec) return;
-    rec.mesh.visible = visible;
-    mjPosToThree(posMj[0], posMj[1], posMj[2], rec.mesh.position);
-    mjQuatToThree(quatMj[0], quatMj[1], quatMj[2], quatMj[3], rec.mesh.quaternion);
-  }
+  setPose(body, pose) {
+    const mesh = body.isShard ? this.shardMeshes[body.shardIdx] : this.bodyMeshes.get(body.name)?.mesh;
+    if (!mesh) return;
+    const visible = Boolean(pose);
+    if (mesh.visible !== visible) this.poseChanged = true;
+    mesh.visible = visible;
+    if (!visible) return;
 
-  setShardPose(idx, posMj, quatMj, visible = true) {
-    const m = this.shardMeshes[idx];
-    if (!m) return;
-    m.visible = visible;
-    if (visible) {
-      mjPosToThree(posMj[0], posMj[1], posMj[2], m.position);
-      mjQuatToThree(quatMj[0], quatMj[1], quatMj[2], quatMj[3], m.quaternion);
-    }
+    // Ignore sub-pixel solver jitter. Compare to the last displayed pose so
+    // slow movement will still accumulate and trigger a frame.
+    const p = mjPosToThree(...pose.pos, this.posePosition);
+    const q = mjQuatToThree(...pose.quat, this.poseRotation);
+    if (mesh.position.distanceToSquared(p) < 1e-10 && 1 - Math.abs(mesh.quaternion.dot(q)) < 1e-9) return;
+    mesh.position.copy(p);
+    mesh.quaternion.copy(q);
+    this.poseChanged = true;
   }
 
   triggerRipple(worldPosThree, worldNormalThree) {
@@ -454,21 +276,25 @@ export class StudioRenderer {
 
   exciteModeVisual(bodyName, modeIdx, strength = 1.0) {
     const rec = this.bodyMeshes.get(bodyName);
-    if (!rec) return;
+    if (!rec?.objData.n_modes) return;
     rec.activeMode = Math.min(7, Math.max(0, modeIdx));
     rec.modeAmp = Math.min(1.0, strength);
     rec.t0 = performance.now() / 1000;
+    this.modesChanging = this.showHeatmap;
   }
 
   setShowHeatmap(on) {
     this.showHeatmap = on;
+    this.modesChanging = on;
+    this.poseChanged = true;
     for (const rec of this.bodyMeshes.values()) {
-      const geo = rec.mesh.geometry;
+      const geo = rec.femGeo;
+      if (!rec.objData.n_modes) continue;
+      rec.mesh.geometry = on ? geo : rec.surface;
       if (on) {
         if (!geo.attributes.color) {
           const n = geo.attributes.position.count;
           const cols = new Float32Array(n * 3);
-          cols.fill(0.86);
           geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
         }
         rec.mesh.material = this.mats.heatmap;
@@ -493,6 +319,22 @@ export class StudioRenderer {
       if (rec.mesh.visible) targets.push(rec.mesh);
     }
     if (includeTable) targets.push(this.tableMesh);
+    return this._hit(targets);
+  }
+
+  targetBody(name) {
+    const rec = this.bodyMeshes.get(name);
+    if (!rec?.mesh.visible) return null;
+    const geo = rec.mesh.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const p = geo.boundingBox.getCenter(new THREE.Vector3());
+    p.y += (geo.boundingBox.max.y - p.y) * 0.5;
+    const world = rec.mesh.localToWorld(p);
+    this.raycaster.set(this.camera.position, world.sub(this.camera.position).normalize());
+    return this._hit([rec.mesh]);
+  }
+
+  _hit(targets) {
     const hits = this.raycaster.intersectObjects(targets, false);
     if (!hits.length) return null;
     const h = hits[0];
@@ -534,63 +376,92 @@ export class StudioRenderer {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
     if (!w || !h) return;
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    if (this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio) ||
+        this.renderer.getPixelRatio() !== ratio) {
+      this.renderer.setDrawingBufferSize(w, h, ratio);
+    }
+    if (!this.bounds) return;
+    this.viewChanged = true;
+    const rect = this.frame.getBoundingClientRect();
+    const size = this.bounds.getSize(new THREE.Vector2());
+    const center = this.bounds.getCenter(new THREE.Vector2());
+    const scale = Math.min(rect.width / size.x, rect.height / size.y);
+    if (scale <= 0) return;
+    this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(h / (2 * scale)));
+    this.camera.setViewOffset(w, h,
+      (w - rect.width) / 2 - rect.left + center.x * scale,
+      (h - rect.height) / 2 - rect.top - center.y * scale, w, h);
   }
 
   render(dt) {
     this.controls.update();
+    if (!this.viewChanged && !this.poseChanged && !this.modesChanging && this.rippleAge >= 0.36) return;
+
     // Animate contact ripple
-    if (this.rippleAge < 0.5) {
+    if (this.rippleAge < 0.36) {
       this.rippleAge += dt;
-      const u = Math.min(1, this.rippleAge / 0.35);
-      this.ripple.scale.setScalar(1 + u * 4.5);
-      this.ripple.material.opacity = (1 - u) * 0.9;
+      const u = Math.min(1, this.rippleAge / 0.36);
+      this.ripple.scale.setScalar(this.reducedMotion.matches ? 1.4 : 1 + 2.4 * u * (2 - u));
+      this.ripple.material.opacity = 1 - u;
     } else {
       this.ripple.material.opacity = 0;
     }
 
     // Animate 3D FEM eigenmode heatmap & micro-displacement when active
-    if (this.showHeatmap) {
+    if (this.modesChanging) {
+      this.modesChanging = false;
+      this.poseChanged = true;
       const now = performance.now() / 1000;
       for (const rec of this.bodyMeshes.values()) {
-        if (!rec.mesh.visible || !rec.objData._visModes) continue;
-        rec.modeAmp *= Math.exp(-dt * 1.4);
+        if (!rec.mesh.visible || !rec.objData.n_modes) continue;
+        rec.modeAmp *= Math.exp(-dt * 1.6);
+        if (rec.modeAmp < 0.002) rec.modeAmp = 0;
+        else this.modesChanging = true;
         const vis = rec.objData._visModes; // Float32Array(Ns * visK * 3)
         const geo = rec.mesh.geometry;
         const pos = geo.attributes.position.array;
         const col = geo.attributes.color.array;
         const base = rec.basePos;
         const N = geo.attributes.position.count;
-        const visK = Math.min(8, rec.objData.n_modes);
+        const visK = rec.objData.vis_modes.shape[1];
         const mk = Math.min(visK - 1, rec.activeMode);
-        const osc = Math.sin((now - rec.t0) * 22.0) * rec.modeAmp;
-        // Find max mode displacement for clean normalization
-        let maxU = 1e-6;
-        for (let i = 0; i < N; i++) {
-          const b = (i * visK + mk) * 3;
-          const m = Math.hypot(vis[b], vis[b + 1], vis[b + 2]);
-          if (m > maxU) maxU = m;
+        const osc = this.reducedMotion.matches ? 0 : Math.sin((now - rec.t0) * 22.0) * rec.modeAmp;
+        // The displacement field stays constant until another mode is excited.
+        if (mk !== rec.lastVisMode) {
+          rec.lastVisMode = mk;
+          rec.maxU = 1e-6;
+          rec.displacement ??= new Float32Array(N);
+          for (let i = 0; i < N; i++) {
+            const b = (i * visK + mk) * 3;
+            rec.displacement[i] = Math.hypot(vis[b], vis[b + 1], vis[b + 2]);
+            rec.maxU = Math.max(rec.maxU, rec.displacement[i]);
+          }
         }
-        const dispScale = 0.0045 / maxU;
+        const dispScale = 0.0045 / rec.maxU;
         for (let i = 0; i < N; i++) {
           const b = (i * visK + mk) * 3;
           const ux = vis[b], uy = vis[b + 1], uz = vis[b + 2];
           pos[3 * i] = base[3 * i] + ux * osc * dispScale;
           pos[3 * i + 1] = base[3 * i + 1] + uz * osc * dispScale;
           pos[3 * i + 2] = base[3 * i + 2] - uy * osc * dispScale;
-          // Color nodal lines cool pale grey (#e5e5e5), anti-nodes TE orange (#f05a24)
-          const uNorm = Math.min(1, (Math.hypot(ux, uy, uz) / maxU) * (0.25 + 0.9 * rec.modeAmp));
-          col[3 * i] = 0.88 + (0.94 - 0.88) * uNorm;
-          col[3 * i + 1] = 0.88 + (0.35 - 0.88) * uNorm;
-          col[3 * i + 2] = 0.88 + (0.14 - 0.88) * uNorm;
+          // Keep nodes cool grey and highlight the strongest motion in orange.
+          const u = Math.min(1, rec.displacement[i] / rec.maxU * (0.16 + 1.3 * rec.modeAmp));
+          col[3 * i] = 0.085 + 0.915 * u * u;
+          col[3 * i + 1] = 0.106 - 0.025 * u;
+          col[3 * i + 2] = 0.14 - 0.132 * u;
         }
         geo.attributes.position.needsUpdate = true;
         geo.attributes.color.needsUpdate = true;
       }
     }
 
+    if (this.poseChanged) {
+      this.drawShadows();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.render(this.scene, this.camera);
+    this.poseChanged = false;
+    this.viewChanged = false;
   }
 }

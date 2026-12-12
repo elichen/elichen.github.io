@@ -153,18 +153,18 @@ function bodyXml(name, objKey, objData, pos, extraAttrs = '') {
 // Scene presets defining which bodies are visible/placed on the bench
 export const SCENES = {
   showcase: {
-    label: 'Glass, Brass & Oak Bench',
+    label: 'Glass, brass & oak',
     activeBodies: ['wine_glass', 'brass_bell', 'oak_block', 'steel_0', 'glass_0'],
     placements: {
-      wine_glass: [-0.11, 0.02, 0.1045],
-      brass_bell: [0.055, -0.015, 0.060],
-      oak_block: [0.16, 0.07, 0.0215],
-      steel_0: [-0.01, 0.11, 0.0145],
-      glass_0: [-0.05, 0.13, 0.0125],
+      wine_glass: [-0.127, 0.043, 0.1045],
+      brass_bell: [0.010, 0.047, 0.060],
+      oak_block: [0.147, -0.05, 0.0215],
+      steel_0: [-0.052, -0.099, 0.0145],
+      glass_0: [-0.098, -0.107, 0.0125],
     },
   },
   bowl_pour: {
-    label: 'Ceramic Bowl + Steel & Glass Marbles',
+    label: 'Ceramic & marbles',
     activeBodies: ['ceramic_bowl', 'steel_0', 'steel_1', 'steel_2', 'glass_0', 'glass_1', 'glass_2'],
     placements: {
       ceramic_bowl: [0.0, 0.0, 0.039],
@@ -177,17 +177,17 @@ export const SCENES = {
     },
   },
   composites: {
-    label: 'Multi-Material Composites',
+    label: 'Mixed materials',
     activeBodies: ['composite_goblet', 'composite_hammer', 'oak_block', 'steel_0'],
     placements: {
-      composite_goblet: [-0.11, 0.01, 0.0528],
-      composite_hammer: [0.06, 0.03, 0.0145],
-      oak_block: [0.07, -0.09, 0.0215],
-      steel_0: [-0.02, 0.11, 0.0145],
+      composite_goblet: [-0.14, 0.045, 0.0528],
+      composite_hammer: [0.113, -0.074, 0.0145],
+      oak_block: [0.087, 0.056, 0.0215],
+      steel_0: [-0.15, -0.079, 0.0145],
     },
   },
   oak_bowl: {
-    label: 'Turned Oak Bowl + Brass Bell',
+    label: 'Oak bowl & brass',
     activeBodies: ['oak_bowl', 'brass_bell', 'steel_0', 'steel_1', 'glass_0', 'glass_1'],
     placements: {
       oak_bowl: [-0.07, 0.0, 0.034],

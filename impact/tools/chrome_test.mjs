@@ -20,6 +20,8 @@ const MIME = {
   '.json': 'application/json',
   '.bin': 'application/octet-stream',
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
   '.wasm': 'application/wasm',
 };
 
@@ -127,6 +129,28 @@ async function runChecks(debugPort) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   };
+  const click = async (selector) => {
+    const point = await evalJs(`(() => {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      if (!button.contains(document.elementFromPoint(x, y))) throw new Error('Button is covered: ' + button.outerHTML);
+      return { x, y, button: 'left', clickCount: 1 };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point });
+  };
+  const capture = async (name) => {
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(outDir, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const waitFor = async (expression) => {
+    for (let i = 0; i < 60; i++) {
+      if (await evalJs(expression)) return;
+      await wait(50);
+    }
+    assert.fail('Timed out waiting for ' + expression);
+  };
 
   // Surface startup errors immediately, including failures before main.js runs.
   let startup;
@@ -155,8 +179,25 @@ async function runChecks(debugPort) {
   assert.equal(restingCheck.restingStrikes, 0);
 
   // Screenshot 1: Showcase (Glass, Brass & Oak Bench)
-  const s1 = await send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(outDir, '01_showcase.png'), Buffer.from(s1.data, 'base64'));
+  await capture('01_showcase');
+
+  // Settings change both the rendered surface and the sound of the bench.
+  await click('#adjust');
+  await click('[data-striker="felt"]');
+  await click('[data-table="table_marble"]');
+  await click('#tog-neural');
+  await click('#tog-modes');
+  assert(await evalJs(`(() => {
+    const { state, renderer, physics, acoustic } = window.impact;
+    return !document.getElementById('settings').hidden && state.striker === 'felt' &&
+      renderer.tableMesh.material === renderer.mats.table_marble && physics.tableKey === 'table_marble' &&
+      renderer.showHeatmap && !acoustic.useNeural;
+  })()`));
+  await click('[data-striker="steel"]');
+  await click('[data-table="table_oak"]');
+  await click('#tog-neural');
+  await click('#tog-modes');
+  await click('[data-close="settings"]');
 
   // Test 2: Shatter wine glass & verify all 22 shards spawn with finite poses!
   const shatterCheck = await evalJs(`(async () => {
@@ -174,8 +215,7 @@ async function runChecks(debugPort) {
   })()`);
   console.log('[E2E] Shatter check:', shatterCheck);
   assert(shatterCheck.shattered && shatterCheck.finite && shatterCheck.activeShards === 22);
-  const s2 = await send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(outDir, '02_shatter.png'), Buffer.from(s2.data, 'base64'));
+  await capture('02_shatter');
 
   // A physical drop must also fracture and produce a transient below the limiter.
   const drop = await evalJs(`(async () => {
@@ -207,19 +247,23 @@ async function runChecks(debugPort) {
   })()`);
   console.log('[E2E] Bowl pour check:', bowlCheck);
   assert.equal(bowlCheck.activeBalls, 12);
-  const s3 = await send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(outDir, '03_bowl_pour.png'), Buffer.from(s3.data, 'base64'));
+  await capture('03_bowl_pour');
 
-  // Test 4: Composites scene + scroll down to RealImpact A/B section screenshot
-  await evalJs(`document.querySelector('[data-scene="composites"]').click();`);
+  // Test 4: Navigate with the new scene controls and open the listening test.
+  await click('#scene-next');
+  assert.equal(await evalJs('window.impact.state.scene'), 'composites');
   await wait(300);
-  const s4 = await send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(outDir, '04_composites.png'), Buffer.from(s4.data, 'base64'));
+  await capture('04_composites');
 
-  await evalJs(`document.getElementById('real-vs-sim').scrollIntoView();`);
-  await wait(200);
-  const s5 = await send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(outDir, '05_realimpact_ab.png'), Buffer.from(s5.data, 'base64'));
+  await click('#open-listening');
+  assert(await evalJs("document.getElementById('real-vs-sim').open"));
+  await wait(250);
+  await capture('05_realimpact_ab');
+  await click('#blind-play');
+  await waitFor("!document.getElementById('blind-real').disabled");
+  await click('#blind-real');
+  assert.match(await evalJs("document.getElementById('blind-score').textContent"), /^[01] \/ 1 correct$/);
+  assert(await evalJs("document.getElementById('blind-sim').disabled"));
 
   // Compare the actual final buffers including panning, contact noise and tails.
   const refs = await evalJs(`(async () => {
@@ -258,6 +302,44 @@ async function runChecks(debugPort) {
     }
   }
   console.log('[E2E] All 12 microphone, calibrated and raw clips matched');
+
+  // Test 5: Check the two-row mobile dock and tap the bell immediately after
+  // opening the spectrum. Its new location must already match the pick ray.
+  await click('[data-close="real-vs-sim"]');
+  await click('#scene-next');
+  assert.equal(await evalJs('window.impact.state.scene'), 'oak_bowl');
+  await click('#scene-next');
+  assert.equal(await evalJs('window.impact.state.scene'), 'showcase');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await wait(400);
+  assert(await evalJs(`(() => {
+    const dock = document.querySelector('.dock').getBoundingClientRect();
+    return dock.left >= 0 && dock.right <= innerWidth && dock.bottom <= innerHeight &&
+      document.documentElement.scrollHeight === innerHeight &&
+      document.getElementById('tool-hint').textContent.startsWith('Tap');
+  })()`));
+  await capture('06_mobile');
+  await click('#adjust');
+  assert(await evalJs(`(() => {
+    document.querySelector('[data-striker="felt"]').scrollIntoView({ inline: 'center' });
+    const dock = document.querySelector('.dock').getBoundingClientRect();
+    return document.getElementById('viewport').getBoundingClientRect().left === 0 &&
+      Math.abs(dock.left + dock.width / 2 - innerWidth / 2) < 1;
+  })()`), 'Focusing a material shifted the mobile bench');
+  await click('[data-close="settings"]');
+  await click('#monitor');
+  const point = await evalJs(`(() => {
+    const r = window.impact.renderer;
+    const p = r.targetBody('brass_bell').pointWorld.clone().project(r.camera);
+    const x = (1 + p.x) * innerWidth / 2, y = (1 - p.y) * innerHeight / 2;
+    if (document.elementFromPoint(x, y) !== r.canvas) throw new Error('The bell is covered');
+    return { x, y };
+  })()`);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await waitFor("document.getElementById('spec-info').textContent.includes('Cast Brass Bell')");
+  console.log('[E2E] Settings, scene navigation, listening test and mobile tap passed');
 
   ws.close();
 

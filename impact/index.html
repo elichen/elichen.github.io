@@ -2,14 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>impact — physical &amp; neural acoustic simulator</title>
-  <meta name="description" content="Ultra-realistic 3D sound simulator for glass, metal, wood, ceramic, and multi-material combinations. 3D tetrahedral FEM, MuJoCo contacts, 48 kHz modal AudioWorklet, brittle shattering, and neural real-to-sim calibration trained on RealImpact.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230f0e12'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23f05a24'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=2">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101012">
+  <title>Impact — Acoustic simulator</title>
+  <meta name="description" content="Play a 3D acoustic bench. Strike, scrape and drop glass, brass, wood and ceramic, then compare the simulated sounds with real recordings.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="preload" href="vendor/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css?v=4">
   <script type="importmap">
     {
       "imports": {
@@ -19,23 +18,20 @@
     }
   </script>
   <script type="module">
-    // Handle failures in the module graph as well as model and WASM loading.
+    // Also catch errors in the module graph, before the simulator can start.
     const status = document.getElementById('status');
     const retry = document.getElementById('retry-load');
     retry.addEventListener('click', () => location.reload());
     const slow = setTimeout(() => { retry.hidden = false; }, 20000);
     try {
-      await import('./main.js?v=3');
-      retry.hidden = true;
+      await import('./main.js?v=4');
     } catch (error) {
       console.error('Impact startup failed', error);
-      let reason = error?.message || String(error);
-      if (/webgl/i.test(reason)) reason = 'WebGL 2 is unavailable in this browser';
-      else if (!window.impact) reason = 'a required module failed to load';
-      else if (/wasm/i.test(reason)) reason = 'the physics engine failed to load';
-      status.textContent = 'could not start impact · ' + reason;
-      document.getElementById('stage-hint').hidden = true;
-      document.getElementById('event-badge').textContent = 'bench unavailable';
+      let reason = 'The simulator couldn’t load. Check your connection and try again.';
+      if (/webgl/i.test(error?.message)) reason = 'The 3D bench needs WebGL 2. Enable hardware acceleration or try another browser.';
+      else if (/wasm/i.test(error?.message)) reason = 'The physics engine couldn’t load. Try reloading the bench.';
+      status.textContent = reason;
+      document.getElementById('loading').classList.add('failed');
       retry.hidden = false;
     } finally {
       clearTimeout(slow);
@@ -43,255 +39,237 @@
   </script>
 </head>
 <body>
-  <nav class="te-nav">
-    <div class="te-nav-left">
-      <a href="../index.html" class="te-back">← elichen.github.io</a>
-      <span class="te-brand">impact / acoustic bench</span>
-    </div>
-    <div class="te-nav-meta">
-      <span><span class="te-dot dot-orange"></span>3d fem + neural real-to-sim</span>
-      <span><span class="te-dot dot-blue"></span>mujoco 500 hz</span>
-      <span><span class="te-dot dot-green"></span>48 khz audioworklet · 0 samples</span>
-    </div>
-  </nav>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="headphones" viewBox="0 0 24 24"><path d="M3 16v-4a9 9 0 0 1 18 0v4m-18 0v1a4 4 0 0 0 4 4h1v-9H7a4 4 0 0 0-4 4Zm18 0v1a4 4 0 0 1-4 4h-1v-9h1a4 4 0 0 1 4 4Z"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.25" stroke-width="2.2"/></symbol>
+    <symbol id="speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 8.5a5 5 0 0 1 0 7M19 5.3a9.4 9.4 0 0 1 0 13.4"/></symbol>
+    <symbol id="silent" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13.5.5 5 5m0-5-5 5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="prev" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4.8 12 4.8 4.9L19.5 7"/></symbol>
+    <symbol id="strike" viewBox="0 0 24 24"><path d="m3.5 9 6-6 3.8 3.8-6 6zM11 9.2l9.5 9.5a1.55 1.55 0 0 1-2.2 2.2l-9.5-9.5M3 17l1.6-1.6M7.5 19v-2.4M2 12.5h1.3"/></symbol>
+    <symbol id="scrape" viewBox="0 0 24 24"><path d="m4 16 4.5-6.5L14 15l-1.5 1H4Zm7-4L19.2 3.8a1.6 1.6 0 0 1 2.3 2.3L13.3 14M2 20h11m3 0h4M4 12l-1-1m0 5H1.5"/></symbol>
+    <symbol id="grab" viewBox="0 0 24 24"><path d="M6.2 12V5.8a1.8 1.8 0 0 1 3.6 0V11M9.8 6V4.1a1.8 1.8 0 0 1 3.6 0V11m0-5.1a1.8 1.8 0 0 1 3.6 0v6m0-3.8a1.8 1.8 0 0 1 3.6 0v5.1c0 5.6-2.8 8.5-7.6 8.5-3.5 0-5.7-1.9-7-3.9l-3.5-5.3a1.9 1.9 0 0 1 2.8-2.4l.9.9"/></symbol>
+    <symbol id="pour" viewBox="0 0 24 24"><circle cx="16" cy="4.5" r="2.4"/><circle cx="7.1" cy="7.5" r="2.4"/><circle cx="13" cy="12" r="2.4"/><path d="M2.5 14a9.7 9.7 0 0 0 19 0"/></symbol>
+    <symbol id="drop" viewBox="0 0 24 24"><path d="M4 3h9l.8 5a5.3 5.3 0 1 1-10.6 0L4 3Zm4.5 11v6m-3.5 1h7M19 5v11m-3-3 3 3 3-3"/></symbol>
+    <symbol id="shatter" viewBox="0 0 24 24"><path d="m11.2 2 2.2 6L20 4l-2.6 6.6L22 13l-6 2 1.3 6-5.5-4-5.3 4 1.1-6.3L2 12l6.1-2L6.5 4l4.1 3.3Z"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3.3 10a9 9 0 1 1 1.5 7M3 4.5V10h5.5"/></symbol>
+    <symbol id="settings-icon" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></symbol>
+    <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v3"/></symbol>
+    <symbol id="touch" viewBox="0 0 24 24"><path d="M4.5 8a6 6 0 0 1 12 0M9 15V7.5a1.6 1.6 0 0 1 3.2 0v4l4.8.9c2 .4 3.1 1.7 2.8 3.7L19 21H9.7l-5.2-5.8a1.6 1.6 0 0 1 2.2-2.3L9 15Z"/></symbol>
+    <symbol id="orbit" viewBox="0 0 24 24"><path d="M8 7.5C2 8.9-.3 13 5.5 15.2c6.2 2.4 16 0 16-3.6 0-2.5-3.7-4.5-9.5-4.5m2-3-3 3 3 3"/><circle cx="12" cy="13" r=".6"/></symbol>
+    <symbol id="zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5M7.5 10.5h6m-3-3v6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6.5 4.7v14.6L19 12Z" fill="currentColor" stroke-width="2.5"/></symbol>
+  </svg>
 
-  <header class="te-hero">
-    <h1>impact.</h1>
-    <p class="te-hero-sub">
-      physically simulated sound for glass, metal, wood, ceramic, and multi-material composites — zero audio recordings.
-      tap anywhere, scrape or rub a wine glass rim, pour steel bearings into ceramic, or drop crystal to shatter it into 22 independently ringing 3d shards.
-    </p>
+  <header class="topbar">
+    <div class="identity">
+      <h1><a href="../index.html" title="Back to Eli Chen’s projects"><img src="mark.svg" width="32" height="32" alt="">Impact</a></h1>
+      <span>Acoustic simulator</span>
+    </div>
+    <nav aria-label="Studio options">
+      <button id="open-listening" class="nav-link" aria-haspopup="dialog" aria-label="Listening test" disabled>
+        <svg><use href="#headphones"/></svg><span>Listening test</span>
+      </button>
+      <button id="open-about" class="nav-link" aria-haspopup="dialog" aria-label="How it works" disabled>
+        <svg><use href="#info"/></svg><span>How it works</span>
+      </button>
+      <div class="utilities">
+        <button id="mute" class="icon-button" aria-label="Mute sound" title="Mute sound (M)" aria-pressed="false" disabled>
+          <svg><use href="#speaker"/></svg>
+        </button>
+        <button id="fullscreen" class="icon-button" aria-label="Enter fullscreen" title="Enter fullscreen" hidden>
+          <svg><use href="#expand"/></svg>
+        </button>
+      </div>
+    </nav>
   </header>
 
-  <main class="te-bench">
-    <section class="te-stage-col" aria-label="3D acoustic bench">
-      <div class="te-stage">
-        <canvas id="viewport" tabindex="0" aria-label="Interactive 3D acoustic bench"></canvas>
-        <div class="stage-hud-top">
-          <div class="stage-status">
-            <span id="status" role="status">loading 3d and physics engines…</span>
-            <button id="retry-load" type="button" hidden>retry</button>
+  <main class="studio" aria-label="Acoustic bench">
+    <div id="view-frame" aria-hidden="true"></div>
+    <canvas id="viewport" tabindex="0" aria-label="3D acoustic bench" aria-describedby="stage-hint key-hint"></canvas>
+    <span id="key-hint" hidden>Press Space to strike the next object or use the left and right arrows to change scenes.</span>
+    <div id="loading">
+      <img src="mark.svg" width="36" height="36" alt="">
+      <span id="status" role="status">Preparing the bench…</span>
+      <button id="retry-load" class="primary" hidden>Try again</button>
+    </div>
+    <div class="controls" inert>
+      <section class="scene" aria-label="Choose a scene">
+        <div class="eyebrow"><span id="scene-number">Scene 01</span><span class="scene-total"> / 04</span></div>
+        <h2>
+          <button id="scene-picker" popovertarget="scene-buttons" title="Choose a scene">
+            <span id="scene-name">Glass, brass &amp; oak</span><svg><use href="#chevron"/></svg>
+          </button>
+        </h2>
+        <div class="steppers">
+          <button id="scene-prev" class="round" aria-label="Previous scene" title="Previous scene"><svg><use href="#prev"/></svg></button>
+          <button id="scene-next" class="round" aria-label="Next scene" title="Next scene"><svg><use href="#next"/></svg></button>
+        </div>
+        <div id="scene-buttons" class="panel" role="group" aria-label="Scenes" popover>
+          <button data-scene="showcase" aria-pressed="true"><span>01</span>Glass, brass &amp; oak<svg><use href="#check"/></svg></button>
+          <button data-scene="bowl_pour" aria-pressed="false"><span>02</span>Ceramic &amp; marbles<svg><use href="#check"/></svg></button>
+          <button data-scene="composites" aria-pressed="false"><span>03</span>Mixed materials<svg><use href="#check"/></svg></button>
+          <button data-scene="oak_bowl" aria-pressed="false"><span>04</span>Oak bowl &amp; brass<svg><use href="#check"/></svg></button>
+        </div>
+      </section>
+
+      <button class="monitor" id="monitor" aria-expanded="false" aria-controls="analysis" aria-describedby="meter-db" title="Show resonances">
+        <span class="monitor-label"><span class="eyebrow">Live output<svg><use href="#chevron"/></svg></span><span id="meter-db" aria-hidden="true">−∞ dB</span></span>
+        <canvas id="scope" width="460" height="88" aria-hidden="true"></canvas>
+      </button>
+      <section class="panel" id="analysis" aria-label="Acoustic details" hidden>
+        <div class="panel-heading">
+          <h2>Resonances</h2>
+          <button class="icon-button" data-close="analysis" aria-label="Close acoustic details"><svg><use href="#close"/></svg></button>
+        </div>
+        <div class="stats"><span>48 kHz</span><span id="meter-modes">0 modes</span><span>Peak <span id="scope-peak">0.000</span></span></div>
+        <canvas id="spectrum" width="600" height="174" aria-label="Last impact spectrum"></canvas>
+        <p id="spec-info">Strike an object to see its resonances.</p>
+      </section>
+
+      <div class="console">
+        <div class="feedback">
+          <span id="event-badge" role="status" hidden></span>
+          <div id="stage-hint">
+            <span><svg><use id="input-icon" href="#mouse"/></svg><span id="tool-hint">Click an object to strike</span></span>
+            <span><svg><use href="#orbit"/></svg><span id="orbit-hint">Right-drag to orbit</span></span>
+            <span><svg><use href="#zoom"/></svg><span id="zoom-hint">Scroll to zoom</span></span>
           </div>
-          <div class="stage-meters">
-            <span id="meter-modes">0 modes</span>
-            <span id="meter-db">-∞ db</span>
+        </div>
+
+        <div class="dock" role="group" aria-label="Bench controls">
+          <div id="tool-buttons" role="group" aria-label="Interaction tool">
+            <button data-tool="strike" aria-pressed="true"><svg><use href="#strike"/></svg>Strike</button>
+            <button data-tool="scrape" aria-pressed="false"><svg><use href="#scrape"/></svg>Scrape</button>
+            <button data-tool="grab" aria-pressed="false"><svg><use href="#grab"/></svg>Grab</button>
+          </div>
+          <div class="actions" role="group" aria-label="Physics actions">
+            <button id="btn-pour" aria-keyshortcuts="p" title="Pour 12 marbles (P)"><svg><use href="#pour"/></svg>Pour</button>
+            <button id="btn-drop-glass" aria-keyshortcuts="d" title="Drop a wine glass (D)"><svg><use href="#drop"/></svg>Drop</button>
+            <button id="btn-shatter" aria-keyshortcuts="s" title="Shatter a wine glass (S)"><svg><use href="#shatter"/></svg>Shatter</button>
+          </div>
+          <div class="options">
+            <button id="btn-reset" aria-keyshortcuts="r" title="Reset the scene and camera (R)"><svg><use href="#reset"/></svg>Reset</button>
+            <button id="adjust" aria-controls="settings" aria-expanded="false"><svg><use href="#settings-icon"/></svg>Settings</button>
           </div>
         </div>
-        <div class="stage-hud-bottom">
-          <div id="stage-hint" class="stage-hint">click object to strike · drag to grab or scrape · right-drag to orbit · scroll to zoom</div>
-          <div id="event-badge" class="stage-event-badge">preparing the bench…</div>
-        </div>
       </div>
 
-      <div class="te-telemetry">
-        <div class="te-scope-card">
-          <div class="te-card-label">
-            <span>waveform · 48 khz live output</span>
-            <span id="scope-peak">0.000</span>
-          </div>
-          <canvas id="scope" class="te-scope-canvas" width="420" height="76"></canvas>
+      <aside id="settings" class="panel" aria-labelledby="settings-heading" hidden>
+        <div class="panel-heading">
+          <h2 id="settings-heading">Settings</h2>
+          <button data-close="settings" class="icon-button" aria-label="Close settings"><svg><use href="#close"/></svg></button>
         </div>
-        <div class="te-scope-card">
-          <div class="te-card-label">
-            <span>3d eigenmodes</span>
-            <span id="spec-info">—</span>
-          </div>
-          <canvas id="spectrum" class="te-scope-canvas" width="560" height="76"></canvas>
+        <h3>Striker</h3>
+        <div class="materials" id="striker-buttons" role="group" aria-label="Striker material">
+          <button data-striker="steel" aria-pressed="true" aria-label="Steel rod"><i class="steel"></i><span>Steel<span> rod</span></span></button>
+          <button data-striker="oak" aria-pressed="false" aria-label="Oak mallet"><i class="oak"></i><span>Oak<span> mallet</span></span></button>
+          <button data-striker="glass" aria-pressed="false" aria-label="Glass marble"><i class="glass"></i><span>Glass<span> marble</span></span></button>
+          <button data-striker="felt" aria-pressed="false" aria-label="Felt hammer"><i class="felt"></i><span>Felt<span> hammer</span></span></button>
         </div>
-      </div>
-    </section>
-
-    <aside class="te-deck" aria-label="Acoustic controls" inert>
-      <div class="te-block">
-        <div class="te-block-title">
-          <span>01 · scene combination</span>
-          <span class="te-block-tag">multi-body</span>
+        <h3>Tabletop</h3>
+        <div class="materials" id="table-buttons" role="group" aria-label="Tabletop material">
+          <button data-table="table_oak" aria-pressed="true"><i class="oak"></i>Oak</button>
+          <button data-table="table_marble" aria-pressed="false"><i class="marble"></i>Marble</button>
+          <button data-table="table_steel" aria-pressed="false"><i class="steel"></i>Steel</button>
+          <button data-table="table_glass" aria-pressed="false"><i class="glass"></i>Glass</button>
         </div>
-        <div class="te-btn-grid cols-1" id="scene-buttons" role="group" aria-label="Scene presets">
-          <button type="button" class="te-pad" data-scene="showcase" aria-pressed="true">
-            <span><span class="te-dot dot-orange"></span>glass, brass &amp; oak bench</span>
-            <span class="te-pad-sub">clink · shatter</span>
-          </button>
-          <button type="button" class="te-pad" data-scene="bowl_pour" aria-pressed="false">
-            <span><span class="te-dot dot-yellow"></span>ceramic bowl + steel &amp; glass marbles</span>
-            <span class="te-pad-sub">clatter · swirl</span>
-          </button>
-          <button type="button" class="te-pad" data-scene="composites" aria-pressed="false">
-            <span><span class="te-dot dot-blue"></span>multi-material composites</span>
-            <span class="te-pad-sub">coupled fem</span>
-          </button>
-          <button type="button" class="te-pad" data-scene="oak_bowl" aria-pressed="false">
-            <span><span class="te-dot dot-green"></span>turned oak bowl + brass bell</span>
-            <span class="te-pad-sub">orthotropic wood</span>
-          </button>
+        <div class="sliders">
+          <label for="strike-vel">Strike velocity <output id="vel-out" for="strike-vel">1.40 m/s</output></label>
+          <input type="range" id="strike-vel" min="0.2" max="3.5" step="0.05" value="1.4">
+          <label for="room-mix">Room ambience <output id="room-out" for="room-mix">24%</output></label>
+          <input type="range" id="room-mix" min="0" max="0.65" step="0.01" value="0.24">
         </div>
-      </div>
-
-      <div class="te-block">
-        <div class="te-block-title">
-          <span>02 · interaction tool</span>
-          <span class="te-block-tag">mode</span>
+        <div class="switches">
+          <button id="tog-neural" aria-pressed="true">Neural calibration</button>
+          <button id="tog-pan" aria-pressed="true" title="Acceleration noise and Hertzian contact">Contact transients</button>
+          <button id="tog-modes" aria-pressed="false">Vibration heatmap</button>
         </div>
-        <div class="te-btn-grid cols-3" id="tool-buttons" role="group" aria-label="Interaction mode">
-          <button type="button" class="te-pad" data-tool="strike" aria-pressed="true"><span>tap</span></button>
-          <button type="button" class="te-pad" data-tool="scrape" aria-pressed="false"><span>scrape</span></button>
-          <button type="button" class="te-pad" data-tool="grab" aria-pressed="false"><span>grab</span></button>
-        </div>
-      </div>
-
-      <div class="te-block">
-        <div class="te-block-title">
-          <span>03 · physics actions</span>
-          <span class="te-block-tag">live mujoco</span>
-        </div>
-        <div class="te-actions">
-          <button type="button" class="te-pad accent-black" id="btn-pour">
-            <span>pour 12 marbles</span>
-            <span class="te-pad-sub">p</span>
-          </button>
-          <button type="button" class="te-pad accent-orange" id="btn-drop-glass">
-            <span>drop wine glass</span>
-            <span class="te-pad-sub">d</span>
-          </button>
-          <button type="button" class="te-pad accent-red" id="btn-shatter">
-            <span>shatter crystal</span>
-            <span class="te-pad-sub">s</span>
-          </button>
-          <button type="button" class="te-pad" id="btn-reset">
-            <span>reset bench</span>
-            <span class="te-pad-sub">r</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="te-block">
-        <div class="te-block-title">
-          <span>04 · striker &amp; tabletop</span>
-          <span class="te-block-tag">hertzian E*</span>
-        </div>
-        <div class="te-btn-grid" id="striker-buttons" role="group" aria-label="Striker material" style="margin-bottom:8px">
-          <button type="button" class="te-pad" data-striker="steel" aria-pressed="true"><span><span class="te-dot dot-blue"></span>steel rod</span></button>
-          <button type="button" class="te-pad" data-striker="oak" aria-pressed="false"><span><span class="te-dot dot-green"></span>oak mallet</span></button>
-          <button type="button" class="te-pad" data-striker="glass" aria-pressed="false"><span><span class="te-dot dot-orange"></span>glass marble</span></button>
-          <button type="button" class="te-pad" data-striker="felt" aria-pressed="false"><span><span class="te-dot dot-black"></span>felt hammer</span></button>
-        </div>
-        <div class="te-btn-grid" id="table-buttons" role="group" aria-label="Tabletop material">
-          <button type="button" class="te-pad" data-table="table_oak" aria-pressed="true"><span>oak table</span></button>
-          <button type="button" class="te-pad" data-table="table_marble" aria-pressed="false"><span>honed marble</span></button>
-          <button type="button" class="te-pad" data-table="table_steel" aria-pressed="false"><span>steel sheet</span></button>
-          <button type="button" class="te-pad" data-table="table_glass" aria-pressed="false"><span>glass table</span></button>
-        </div>
-      </div>
-
-      <div class="te-block">
-        <div class="te-block-title">
-          <span>05 · acoustic engine</span>
-          <span class="te-block-tag">ablation</span>
-        </div>
-        <div class="te-toggles" style="margin-bottom:10px">
-          <button type="button" class="te-chip" id="tog-neural" aria-pressed="true">neural calibrator</button>
-          <button type="button" class="te-chip" id="tog-pan" aria-pressed="true">pan + hertzian</button>
-          <button type="button" class="te-chip" id="tog-modes" aria-pressed="false">mode heatmap</button>
-        </div>
-        <div class="te-faders">
-          <label class="te-fader">
-            <span class="te-fader-head"><span>strike velocity</span><output id="vel-out">1.4 m/s</output></span>
-            <input type="range" id="strike-vel" min="0.2" max="3.5" step="0.05" value="1.4">
-          </label>
-          <label class="te-fader">
-            <span class="te-fader-head"><span>studio room ambience</span><output id="room-out">24%</output></span>
-            <input type="range" id="room-mix" min="0" max="0.65" step="0.01" value="0.24">
-          </label>
-        </div>
-      </div>
-    </aside>
+      </aside>
+    </div>
   </main>
 
-  <!-- Real Recording vs. Live Simulation (RealImpact) -->
-  <section class="te-section" id="real-vs-sim" aria-labelledby="ab-title">
-    <div class="te-section-head">
-      <div>
-        <h2 id="ab-title">real vs. simulated · realimpact</h2>
-      </div>
-      <p>
-        compare four recorded strikes from stanford’s <strong>RealImpact</strong> dataset with sounds synthesized from each object’s
-        measured frequencies and amplitudes. listen for the first click and how long each tone rings. both sides play dry at 24 khz
-        with matched levels. the scores below show the original model evaluation before playback adjustments.
-      </p>
+  <dialog id="real-vs-sim" aria-labelledby="ab-title">
+    <div class="panel-heading">
+      <h2 id="ab-title">Listening test</h2>
+      <button class="icon-button" data-close="real-vs-sim" aria-label="Close listening test"><svg><use href="#close"/></svg></button>
     </div>
-
-    <div class="ab-grid" id="ab-cards"></div>
-
-    <div class="ab-blind-row">
-      <div>
-        <strong style="font-weight:500;text-transform:lowercase">blind a/b test ·</strong>
-        <span id="blind-status" class="ab-blind-status">click play to hear either a real stanford microphone recording or our live modal + neural synth.</span>
+    <button id="listen-unmute" class="primary" hidden>Unmute to listen</button>
+    <section class="blind" aria-labelledby="blind-title">
+      <div class="row"><h3 id="blind-title">Real or simulated?</h3><span id="blind-score">0 / 0 correct</span></div>
+      <p id="blind-status" role="status">Play a mystery strike, then choose how it was made.</p>
+      <div class="blind-buttons">
+        <button class="primary" id="blind-play"><svg><use href="#play"/></svg><span>Play sound</span></button>
+        <button id="blind-real" disabled>Recording</button>
+        <button id="blind-sim" disabled>Simulation</button>
       </div>
-      <div class="ab-blind-controls">
-        <button type="button" class="te-pad accent-black" id="blind-play" style="width:auto;padding:0 16px">play mystery hit</button>
-        <button type="button" class="te-pad" id="blind-real" style="width:auto;padding:0 14px" disabled>real recording</button>
-        <button type="button" class="te-pad" id="blind-sim" style="width:auto;padding:0 14px" disabled>live simulation</button>
-        <span id="blind-score" class="ab-blind-status">0 / 0</span>
+    </section>
+    <h3>Compare the sounds</h3>
+    <p>Listen to the same strike recorded by Stanford’s RealImpact team, simulated with neural calibration, or simulated with raw Rayleigh damping. All clips play at matched levels without room effects.</p>
+    <div id="ab-cards"></div>
+    <details>
+      <summary>Model scores</summary>
+      <p>These scores compare the raw and calibrated models before playback adjustments. Lower values mean a closer match to the recordings.</p>
+      <div class="scroll-table" tabindex="0" role="region" aria-label="Model scores">
+        <table>
+          <thead><tr><th>Object</th><th>MR-STFT</th><th>Log-γ MAE</th></tr></thead>
+          <tbody id="scores"></tbody>
+        </table>
       </div>
+    </details>
+  </dialog>
+
+  <dialog id="about" aria-labelledby="how-title">
+    <div class="panel-heading">
+      <h2 id="how-title">How it works</h2>
+      <button class="icon-button" data-close="about" aria-label="Close information"><svg><use href="#close"/></svg></button>
     </div>
-  </section>
-
-  <!-- Technical Specifications & Architecture -->
-  <section class="te-section" aria-labelledby="how-title">
-    <div class="te-section-head">
-      <h2 id="how-title">how it works · technical specs</h2>
-      <p>every sound you hear on the bench is computed sample-by-sample at 48 khz from 3d elasticity physics, hertzian contact mechanics, and a neural real-to-sim calibrator — zero foley recordings.</p>
+    <p class="intro">Impact calculates sound as you play. Each object rings according to its shape, the material it’s made of and where you hit it.</p>
+    <div class="guide">
+      <p><svg><use href="#strike"/></svg><span><strong>Strike</strong> an object or the tabletop. Try the same spot with different strikers in Settings.</span></p>
+      <p><svg><use href="#scrape"/></svg><span><strong>Scrape</strong> with a slow drag. Trace the rim of the wine glass to make it sing.</span></p>
+      <p><svg><use href="#grab"/></svg><span><strong>Grab</strong> an object and release it to drop or toss it. Try moving the bowl while the marbles roll.</span></p>
     </div>
-
-    <div class="te-spec-grid">
-      <div class="te-spec-col">
-        <h3>1 · 3d volumetric &amp; composite fem</h3>
-        <p>
-          each object is meshed into thousands of 3d tetrahedra and solved for its generalized elastic eigenmodes
-          Ku = λMu. white oak uses a full 6×6 orthotropic stiffness tensor (stiff along the grain, compliant across it).
-          multi-material composites — the oak-and-steel hammer and crystal-and-brass goblet — assign different elastic tensors
-          per tetrahedron and weight each mode’s damping by exact per-element strain energy, so striking steel rings metallic
-          while striking oak thuds warmly in one coupled object.
-        </p>
+    <p>Right-drag to orbit and scroll to zoom. On a touchscreen, drag or pinch with two fingers. Reset restores the objects and the starting view.</p>
+    <details>
+      <summary>Keyboard controls</summary>
+      <dl class="shortcuts">
+        <dt>Choose Strike, Scrape or Grab</dt><dd>1 &nbsp; 2 &nbsp; 3</dd>
+        <dt>Previous or next scene</dt><dd>← &nbsp; →</dd>
+        <dt>Strike the next object</dt><dd>Space</dd>
+        <dt>Pour marbles</dt><dd>P</dd><dt>Drop a glass</dt><dd>D</dd>
+        <dt>Shatter a glass</dt><dd>S</dd><dt>Reset the scene</dt><dd>R</dd>
+        <dt>Mute sound</dt><dd>M</dd><dt>Close an open panel</dt><dd>Esc</dd>
+      </dl>
+    </details>
+    <details>
+      <summary>Sound and physics</summary>
+      <h3>Shape and material</h3>
+      <p>A finite element model finds the natural vibration modes of each object. Oak is stiffer along the grain than across it. The hammer and goblet combine two materials in a single model, so the sound changes as you move from one material to the other.</p>
+      <h3>From contact to sound</h3>
+      <p>MuJoCo tracks contacts at 500 Hz. Hertzian contact mechanics determine the duration of each impact. Precomputed acceleration noise adds the initial click. Surface texture drives the sound of sliding and rolling, while stick-slip friction makes a rubbed glass rim sing.</p>
+      <h3>Calibration and fracture</h3>
+      <p>A neural model trained on RealImpact recordings adjusts damping and contact noise. A 48 kHz AudioWorklet synthesizes the bench audio in real time. When the crystal breaks, 22 shards take over, each with its own resonances and collisions.</p>
+    </details>
+    <details>
+      <summary>Object specifications</summary>
+      <div class="scroll-table" tabindex="0" role="region" aria-label="Object specifications">
+        <table id="spec-table">
+          <thead><tr><th>Object</th><th>Material</th><th>Elements</th><th>Modes</th><th>Fundamental</th><th>Mass</th></tr></thead>
+          <tbody id="spec-tbody"></tbody>
+        </table>
       </div>
-      <div class="te-spec-col">
-        <h3>2 · hertzian contact, pan &amp; scraping</h3>
-        <p>
-          collisions aren’t Dirac spikes. each contact computes a material-pair Hertzian pulse duration τ<sub>c</sub> from
-          effective modulus E* and impact speed v<sub>n</sub>, paired with Precomputed Acceleration Noise (PAN) dipole clicks
-          for small stiff bodies. sliding and rolling contacts feed a velocity-scaled micro-roughness heightfield directly into
-          both bodies’ modal banks at 48 khz; circling the crystal glass rim triggers self-excited Helmholtz stick-slip singing.
-        </p>
-      </div>
-      <div class="te-spec-col">
-        <h3>3 · neural real-to-sim &amp; 22-shard fracture</h3>
-        <p>
-          trained on a GPU with multi-resolution STFT and decay-envelope losses against Stanford’s RealImpact anechoic recordings,
-          a lightweight neural calibrator predicts damping and three bands of contact noise. when a glass breaks, the vessel’s
-          resonances fade into a burst of 22 fragments. each shard has its own vibration modes. MuJoCo collisions determine
-          when and where the pieces clink as they bounce and settle.
-        </p>
-      </div>
-    </div>
-
-    <table class="te-table" id="spec-table">
-      <thead>
-        <tr>
-          <th>object</th>
-          <th>material tensor</th>
-          <th class="num">tets</th>
-          <th class="num">modes</th>
-          <th class="num">fundamental</th>
-          <th class="num">mass</th>
-        </tr>
-      </thead>
-      <tbody id="spec-tbody"></tbody>
-    </table>
-  </section>
-
-  <footer class="te-footer">
-    <span>references: O’Brien et al. (SIGGRAPH 2002) · Chadwick et al. <em>Harmonic Shells</em> (2009) · Zheng &amp; James <em>Fracture Sound</em> (2010) · Chadwick et al. <em>PAN</em> (2012) · Wang &amp; James <em>KleinPAT</em> (2019) · Clarke et al. <em>RealImpact</em> (2023) · Diaz et al. (2023) · Jin et al. <em>DiffSound</em> (2024).</span>
-    <span><a href="../index.html">elichen.github.io</a></span>
-  </footer>
+    </details>
+    <details>
+      <summary>References</summary>
+      <p>O’Brien et al. (2002) · Chadwick et al., <em>Harmonic Shells</em> (2009) · Zheng &amp; James, <em>Fracture Sound</em> (2010) · Chadwick et al., <em>PAN</em> (2012) · Wang &amp; James, <em>KleinPAT</em> (2019) · Clarke et al., <em>RealImpact</em> (2023) · Diaz et al. (2023) · Jin et al., <em>DiffSound</em> (2024)</p>
+    </details>
+    <a class="back-link" href="../index.html">← More projects by Eli Chen</a>
+  </dialog>
 </body>
 </html>
