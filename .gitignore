@@ -70,6 +70,13 @@ concept-steering/model/
 /rubiks-hand/model/twist/policy.json
 /secondhand/model/hand.bin
 /secondhand/model/hand.json
+/secondhand/model/style.bin
+/secondhand/model/style.json
+/secondhand/train/data/
+/secondhand/train/runs/
+/secondhand/train/style.npz
+/secondhand/train/prompts-test.json
+/secondhand/train/writer.pt
 /snake/web_model_v2/weights.bin
 /stick/models/tfjs/group1-shard1of1.bin
 /stick/models/tfjs/model.json

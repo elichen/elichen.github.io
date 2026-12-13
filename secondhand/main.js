@@ -10,23 +10,23 @@
   };
   const PROMPT = $("prompt-text").textContent;
 
-  const pad = $("pad"), sheet = $("sheet");
-  const padCtx = pad.getContext("2d"), sheetCtx = sheet.getContext("2d");
+  const EXTRA = $("extra-text").textContent;
+  const sheet = $("sheet"), sheetCtx = sheet.getContext("2d");
 
   let spacing = 0.2, vocab = null, calib = null, hands = [];
   let ready = false;
 
-  // visitor's strokes, in pad CSS pixels
-  let strokes = [], drawing = null, idleTimer = 0;
-  // what the network is primed with: { kind, line: {pts, lift}, xh (px), label }
-  let prime = null, handIndex = -1;
+  let drawing = false, idleTimer = 0;
+  // Reference ink plus an optional second line, both in x-height units.
+  let prime = null, handIndex = -1, revision = 0;
 
   // sheet state
   let job = 0, seed = 1, lines = [], renderXh = 22, playing = false;
 
-  const worker = new Worker("worker.js?h=2");
+  const worker = new Worker("worker.js?h=4");
   worker.onerror = (e) => {
     console.error("worker:", e.message);
+    resetSheet();
     $("sheet-status").textContent = "The network stopped with an error.";
   };
 
@@ -59,83 +59,172 @@
     ctx.stroke();
   }
 
-  // ---------- the pad ----------
-  let padW = 0, padH = 168;
-  const padGrid = () => padH / 7;
-  const padBaseline = () => padGrid() * 4.6;
-
-  function drawPad() {
-    padH = pad.clientWidth < 600 ? 140 : 168;
-    padW = fit(pad, padCtx, padH);
-    grid(padCtx, padW, padH, padGrid(), padBaseline(), 100);
-    padCtx.lineCap = "round"; padCtx.lineJoin = "round";
-    if (prime && prime.kind === "hand" && !strokes.length) {
-      drawLine(padCtx, prime.line.pts, prime.line.lift, 18, padBaseline(), padGrid() * 0.95, COLOR.pupil, false);
-    }
-    padCtx.strokeStyle = COLOR.pupil;
-    padCtx.lineWidth = 2.2;
-    for (const s of strokes.concat(drawing ? [drawing] : [])) {
-      padCtx.beginPath();
-      s.forEach(([x, y], i) => (i ? padCtx.lineTo(x, y) : padCtx.moveTo(x, y)));
-      if (s.length === 1) padCtx.lineTo(s[0][0] + 0.1, s[0][1]);
-      padCtx.stroke();
-    }
-    $("pad-empty").hidden = strokes.length > 0 || !!drawing || (prime && prime.kind === "hand");
-    $("undo").disabled = !strokes.length;
-    $("clear").disabled = !strokes.length;
+  // ---------- the writing pads ----------
+  function resetSheet() {
+    job++;
+    worker.postMessage({ type: "cancel" });
+    lines = [];
+    stripText = "";
+    stripIndex = -2;
+    drawStrip(-1);
+    $("save").disabled = true;
+    if (ready) $("sheet-status").textContent = "";
+    layoutSheet();
   }
 
-  function padPoint(e) {
-    const r = pad.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
-  }
-
-  pad.addEventListener("pointerdown", (e) => {
-    if (e.button && e.button !== 0) return;
-    e.preventDefault();
-    try { pad.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or stale pointer */ }
+  // Never allow an old sample (including a borrowed hand) to survive a pad
+  // edit. Write it and the idle timer both read the latest completed strokes.
+  function editPad() {
     clearTimeout(idleTimer);
-    drawing = [padPoint(e)];
-    drawPad();
-  });
-  pad.addEventListener("pointermove", (e) => {
-    if (!drawing) return;
-    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    for (const ev of evs.length ? evs : [e]) drawing.push(padPoint(ev));
-    drawPad();
-  });
-  const endStroke = () => {
-    if (!drawing) return;
-    strokes.push(drawing);
-    drawing = null;
-    drawPad();
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(usePad, 1100);
-  };
-  pad.addEventListener("pointerup", endStroke);
-  pad.addEventListener("pointercancel", endStroke);
-
-  $("undo").addEventListener("click", () => { strokes.pop(); drawPad(); if (strokes.length) usePad(); });
-  $("clear").addEventListener("click", () => { strokes = []; setStatus(""); drawPad(); });
-
-  function setStatus(text) { $("pad-status").textContent = text; }
-
-  // Prime with the visitor's own line, once it looks like a whole line.
-  function usePad() {
-    if (!strokes.length || !calib) return;
-    let x0 = Infinity, x1 = -Infinity;
-    for (const s of strokes) for (const [x] of s) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-    if (x1 - x0 < padW * 0.35) {
-      setStatus(`Keep going: write all of “${PROMPT}”.`);
-      return;
-    }
-    const line = Ink.normalize(strokes, calib, spacing);
-    if (!line || line.xh < 4) { setStatus("That line is too small to read. Try writing a little larger."); return; }
-    prime = { kind: "pad", line, xh: line.xh, label: "your hand" };
+    if (prime || lines.length) resetSheet();
+    prime = null;
     handIndex = -1;
     markHands();
-    setStatus("Got it. Writing in your hand…");
-    write(true);
+    setStatus("");
+    $("pad2-status").textContent = "";
+  }
+
+  function makePad(suffix) {
+    const canvas = $("pad" + suffix), ctx = canvas.getContext("2d");
+    const undo = $("undo" + suffix), clear = $("clear" + suffix);
+    const strokes = [];
+    let stroke = null, pointer = null, scale = 1, refW = 0, refH = 0;
+
+    function draw() {
+      if (!canvas.clientWidth) return;
+      const h = canvas.clientWidth < 600 ? 140 : 168;
+      const w = fit(canvas, ctx, h), base = h * 4.6 / 7;
+      grid(ctx, w, h, h / 7, base, 100);
+      const borrowed = !suffix && prime?.kind === "hand";
+      if (borrowed) {
+        const {pts, lift} = prime.line;
+        const xh = Math.min(h / 7 * .95, (w - 36) / Math.max(...pts.map(p => p[0])),
+          (base - 8) / Math.max(.1, ...pts.map(p => -p[1])),
+          (h - base - 8) / Math.max(.1, ...pts.map(p => p[1])));
+        drawLine(ctx, pts, lift, 18, base, xh, COLOR.pupil, false);
+      }
+      // Keep coordinates from one pad in a single frame across rotation/resizing.
+      if (!stroke && !strokes.length) { refW = w; refH = h; }
+      scale = Math.min(1, w / refW, h / refH);
+      ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.strokeStyle = COLOR.pupil; ctx.lineWidth = 2.2;
+      for (const s of stroke ? [...strokes, stroke] : strokes) {
+        ctx.beginPath();
+        s.forEach(([x, y], i) => i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale));
+        if (s.length === 1) ctx.lineTo(s[0][0] * scale + .1, s[0][1] * scale);
+        ctx.stroke();
+      }
+      $(canvas.id + "-empty").hidden = !!(strokes.length || stroke || borrowed);
+      undo.disabled = !strokes.length || !!stroke;
+      clear.disabled = (!strokes.length && !borrowed) || !!stroke;
+      if (!suffix) $("more").hidden = !strokes.length;
+    }
+    function reset() {
+      stroke = null;
+      pointer = null;
+      strokes.length = 0;
+    }
+    function point(e) {
+      const r = canvas.getBoundingClientRect();
+      return [(e.clientX - r.left) / scale, (e.clientY - r.top) / scale];
+    }
+    canvas.addEventListener("pointerdown", e => {
+      if (drawing || e.button !== 0) return;
+      e.preventDefault();
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ }
+      editPad();
+      drawing = true;
+      pointer = e.pointerId;
+      stroke = [point(e)];
+      draw();
+    });
+    canvas.addEventListener("pointermove", e => {
+      if (pointer !== e.pointerId) return;
+      const evs = e.getCoalescedEvents?.() || [];
+      for (const ev of evs.length ? evs : [e]) stroke.push(point(ev));
+      draw();
+    });
+    function endStroke(e) {
+      if (pointer !== e.pointerId) return;
+      if (e.type === "pointerup") {
+        const [x, y] = point(e), last = stroke.at(-1);
+        if (x !== last[0] || y !== last[1]) stroke.push([x, y]);
+        strokes.push(stroke);
+      }
+      drawing = false;
+      stroke = null;
+      pointer = null;
+      draw();
+      if (first.strokes.length) idleTimer = setTimeout(() => write(true), 950);
+    }
+    canvas.addEventListener("pointerup", endStroke);
+    canvas.addEventListener("pointercancel", endStroke);
+    canvas.addEventListener("lostpointercapture", endStroke);
+    function change(removeAll) {
+      if (drawing) return;
+      editPad();
+      if (removeAll) reset();
+      else strokes.pop();
+      if (!first.strokes.length) showExtra(false);
+      draw();
+      if (first.strokes.length) write(true);
+    }
+    undo.addEventListener("click", () => change(false));
+    clear.addEventListener("click", () => change(true));
+    return {strokes, reset, draw};
+  }
+
+  const first = makePad(""), second = makePad("2");
+  function drawPad() { first.draw(); second.draw(); }
+  function setStatus(text) { $("pad-status").textContent = text; }
+
+  function showExtra(show) {
+    $("extra-pad").hidden = !show;
+    $("more").textContent = show ? "Remove second line" : "Add the remaining letters";
+    $("more").setAttribute("aria-expanded", String(show));
+    if (show) second.draw();
+    else {
+      second.reset();
+      $("pad2-status").textContent = "";
+    }
+  }
+
+  $("more").addEventListener("click", () => {
+    if (drawing) return;
+    const show = $("extra-pad").hidden;
+    const changed = !show && second.strokes.length;
+    showExtra(show);
+    if (changed) { editPad(); write(true); }
+    if (show) $("pad2").focus({preventScroll: true});
+  });
+
+  function readPad() {
+    clearTimeout(idleTimer);
+    if (drawing || !calib) return false;
+    if (!first.strokes.length) {
+      setStatus("Write the line above or choose a borrowed hand.");
+      return false;
+    }
+    function read(pad, prompt, label) {
+      const line = Ink.normalize(pad.strokes, calib[prompt], spacing);
+      if (!line || line.xh < 4 || line.pts.length < 130) {
+        $(label).textContent = "Write all the words on this line large enough to read.";
+        return null;
+      }
+      if (line.pts.length > 1000) {
+        $(label).textContent = "Try again with a little more room between letters.";
+        return null;
+      }
+      return line;
+    }
+    const line = read(first, PROMPT, "pad-status");
+    if (!line) return false;
+    const extra = second.strokes.length ? read(second, EXTRA, "pad2-status") : null;
+    if (second.strokes.length && !extra) return false;
+    prime = { kind: "pad", line, extra, xh: line.xh };
+    revision++;
+    setStatus("Reading your handwriting…");
+    return true;
   }
 
   // ---------- borrowed hands ----------
@@ -189,8 +278,12 @@
   }
 
   function useHand(i) {
+    clearTimeout(idleTimer);
+    first.reset();
+    drawing = false;
+    showExtra(false);
     handIndex = i;
-    strokes = [];
+    revision++;
     prime = { kind: "hand", line: hands[i], xh: 22, label: `hand ${i + 1}` };
     markHands();
     setStatus(`Borrowed hand ${i + 1}. Write on the pad to use your own instead.`);
@@ -209,7 +302,7 @@
       dropped.add(ch); return false;
     }).join("").replace(/\s+/g, " ").trim();
     $("text-note").textContent = dropped.size
-      ? `Left out ${[...dropped].join(" ")}: the network never saw anyone write ${dropped.size > 1 ? "them" : "it"}.`
+      ? `The network skipped unsupported characters (${[...dropped].join(" ")}).`
       : "";
     return kept;
   }
@@ -249,26 +342,37 @@
   }
 
   function write(newSeed) {
-    if (!ready || !prime) return;
+    if (!ready || drawing) return;
+    clearTimeout(idleTimer);
+    if (!prime && !readPad()) return;
     const text = cleanText($("text").value);
-    if (!text) return;
+    if (!text) {
+      if (prime.kind === "pad") setStatus("Enter some text to write.");
+      resetSheet();
+      return;
+    }
     if (newSeed) seed = (Math.random() * 1e9) | 0;
-    renderXh = Math.max(14, Math.min(20, prime.xh * 0.75));
+    renderXh = prime.kind === "hand" ? 18 : Math.max(9, Math.min(36, prime.xh));
+    const ys = prime.line.pts.concat(prime.extra?.pts || []).map(p => p[1]);
+    above = Math.max(2.65, Math.min(4.5, -Math.min(...ys))) + .45;
+    below = Math.max(1.35, Math.min(2.6, Math.max(...ys))) + .45;
     const parts = wrap(text, charsPerLine());
     job++;
     let offset = 0;
     lines = parts.map((t) => {
-      const l = { text: t, offset, pts: [], mix: [], drawn: 0, done: false, x0: null };
+      const l = { text: t, offset, pts: [], mix: [], drawn: 0, done: false, bounds: null };
       offset += t.length + 1;
       return l;
     });
     stripText = lines.map((l) => l.text).join(" ");
     stripIndex = -2;
     worker.postMessage({
-      type: "write", id: job, prime: Ink.toMoves(prime.line, spacing), primeText: PROMPT,
+      type: "write", id: job, revision, prime: prime.line, primeText: PROMPT, extra: prime.extra, extraText: EXTRA,
       lines: parts, bias: Number($("neat").value) / 10, seed
     });
-    $("sheet-status").textContent = "";
+    $("save").disabled = true;
+    $("sheet-status").textContent = "Writing…";
+    drawStrip(-1);
     layoutSheet();
     if (!playing) { playing = true; requestAnimationFrame(tick); }
   }
@@ -279,15 +383,27 @@
       spacing = m.spacing;
       vocab = new Set(m.vocab);
       ready = true;
-      if (!prime) {
-        if (hands.length) useHand(0);
-      } else write(true);
+      if (prime || (calib && first.strokes.length)) write(true);
+      else if (!drawing && hands.length) useHand(0);
       return;
     }
-    if (m.type === "error") { console.error(m.message); $("sheet-status").textContent = "The network stopped with an error."; return; }
-    if (m.id !== job) return;
+    if (m.id != null && m.id !== job) return;
+    if (m.type === "error") {
+      console.error(m.message);
+      resetSheet();
+      $("sheet-status").textContent = ready ? "Couldn’t write this line. Try again."
+        : "Couldn’t load the handwriting model. Reload to try again.";
+      return;
+    }
+    if (m.type === "read" && prime.kind === "pad") {
+      setStatus(m.confidence < .55
+        ? "Some letters were hard to recognize. Check the words on the pad."
+        : prime.extra ? "Using both lines of your handwriting." : "Using your handwriting.");
+    }
     if (m.type === "points") {
+      $("sheet-status").textContent = "";
       const l = lines[m.line];
+      l.bounds = m.bounds;
       const stride = 6 * m.mixK + 1;
       for (let i = 0, j = 0; i < m.pts.length; i += 4, j += stride) {
         l.pts.push([m.pts[i], m.pts[i + 1], m.pts[i + 2], m.pts[i + 3]]);
@@ -300,45 +416,43 @@
 
   // ---------- the sheet ----------
   let sheetW = 0;
-  const rowH = () => renderXh * 3.6;
+  let above = 3.1, below = 1.8;
+  const rowH = () => renderXh * (above + below);
 
   function layoutSheet() {
-    const h = Math.max(220, Math.ceil(lines.length * rowH() + renderXh * 1.6));
+    const h = Math.max(220, Math.ceil(lines.length * rowH() + renderXh * .75));
     sheetW = fit(sheet, sheetCtx, h);
     drawSheet();
   }
 
-  function baselineOf(i) { return renderXh * 2.7 + i * rowH(); }
+  function baselineOf(i) { return renderXh * above + i * rowH(); }
 
   function drawSheet() {
     const h = sheet.clientHeight;
-    grid(sheetCtx, sheetW, h, rowH() / 4, baselineOf(0), 4);
+    grid(sheetCtx, sheetW, h, rowH() / 5, baselineOf(0), 5);
     let pen = null;
     lines.forEach((l, i) => {
       if (!l.drawn) return;
-      const lastPrimeY = prime.line.pts[prime.line.pts.length - 1][1];
-      if (l.x0 === null) l.x0 = l.pts[0][0];
-      const k0 = 0;
-      // shrink a line that came out wider than the sheet
-      let maxX = 0;
-      for (let k = k0; k < l.drawn; k++) maxX = Math.max(maxX, l.pts[k][0] - l.x0);
-      const room = (sheetW - 2 * MARGIN) / renderXh;
-      const xh = renderXh * Math.min(1, room / Math.max(maxX, 1e-6));
+      // Fit the complete bounds before the first stroke. The scale stays fixed
+      // during animation, including letters that reach left of the first point.
+      const b = l.bounds;
+      const xh = Math.min(renderXh, (sheetW - 2 * MARGIN) / Math.max(.1, b.width),
+        (above - .25) * renderXh / Math.max(.1, -b.minY),
+        (below - .25) * renderXh / Math.max(.1, b.maxY));
       const path = new Path2D();
       const base = baselineOf(i);
-      for (let k = k0; k < l.drawn; k++) {
+      for (let k = 0; k < l.drawn; k++) {
         const p = l.pts[k];
-        const x = MARGIN + (p[0] - l.x0) * xh, y = base + (p[1] + lastPrimeY) * xh;
-        if (k === k0 || p[2] === 1) { path.moveTo(x, y); path.lineTo(x + 0.01, y); } else path.lineTo(x, y);
+        const x = MARGIN + (p[0] - b.minX) * xh, y = base + p[1] * xh;
+        if (k === 0 || p[2] === 1) { path.moveTo(x, y); path.lineTo(x + 0.01, y); } else path.lineTo(x, y);
         if (k === l.drawn - 1 && !(l.done && l.drawn === l.pts.length)) pen = { line: l, k, xh, mix: l.mix[l.drawn] };
       }
-      strokeInk(sheetCtx, path, renderXh, COLOR.ditto, true);
+      strokeInk(sheetCtx, path, xh, COLOR.ditto, true);
     });
     if ($("guesses").checked) drawLoupe(pen);
     if (pen) {
       const p = pen.line.pts[pen.k], i = lines.indexOf(pen.line);
-      const lastPrimeY = prime.line.pts[prime.line.pts.length - 1][1];
-      const x = MARGIN + (p[0] - pen.line.x0) * pen.xh, y = baselineOf(i) + (p[1] + lastPrimeY) * pen.xh;
+      const x = MARGIN + (p[0] - pen.line.bounds.minX) * pen.xh, y = baselineOf(i) + p[1] * pen.xh;
       sheetCtx.fillStyle = COLOR.tick;
       sheetCtx.beginPath(); sheetCtx.arc(x, y, 3, 0, Math.PI * 2); sheetCtx.fill();
     }
@@ -399,7 +513,7 @@
     $("loupe-cap").textContent = `Next move · lift ${Math.round(mix[mix.length - 1] * 100)}%`;
   }
 
-  // attention strip: which letter the network is reading
+  // Text strip showing the current letter
   let stripText = "", stripIndex = -2;
   function drawStrip(idx) {
     if (idx === stripIndex) return;
@@ -418,8 +532,9 @@
   function tick() {
     let active = lines.find((l) => !(l.done && l.drawn >= l.pts.length));
     if (active) {
-      // ink arrives a few words at a time; draw it at about the pace it's written
+      // Draw the buffered line at about the pace it is written.
       const queued = active.pts.length - active.drawn;
+      if (!queued) { requestAnimationFrame(tick); return; }
       active.drawn = Math.min(active.pts.length, active.drawn + Math.max(3, Math.ceil(queued / 48)));
       if (active.drawn) drawStrip(active.offset + Math.min(active.pts[active.drawn - 1][3], active.text.length - 1));
       drawSheet();
@@ -428,6 +543,7 @@
       drawStrip(stripText.length);
       drawSheet();
       playing = false;
+      $("save").disabled = !lines.length;
     }
   }
 
@@ -438,6 +554,7 @@
   $("guesses").addEventListener("change", () => { $("loupe-box").hidden = !$("guesses").checked; drawSheet(); });
   $("save").addEventListener("click", () => {
     sheet.toBlob((blob) => {
+      if (!blob) { $("sheet-status").textContent = "Couldn’t save the image."; return; }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "second-hand.png";
@@ -456,12 +573,18 @@
   drawPad();
   layoutSheet();
   Promise.all([
-    fetch("model/calib.json").then((r) => r.json()),
+    fetch("model/prompts.json").then((r) => r.json()),
     fetch("model/hands.json").then((r) => r.json())
   ]).then(([c, h]) => {
     calib = c;
     hands = h;
     buildHands();
-    if (ready && !prime && hands.length) useHand(0);
+    if (ready && !prime && !drawing) {
+      if (first.strokes.length) write(true);
+      else if (hands.length) useHand(0);
+    }
+  }).catch((err) => {
+    console.error(err);
+    $("sheet-status").textContent = "Couldn’t load the handwriting samples. Reload to try again.";
   });
 })();

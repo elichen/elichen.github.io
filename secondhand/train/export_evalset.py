@@ -1,12 +1,12 @@
 """Write evalset.json for web/eval_page.js: the sentences, primes and real lines that
 eval_style.py uses, so the page's own worker can be scored the same way."""
 import pickle, json, numpy as np
+from style.pack import HELD
 D = pickle.load(open("data/brush_norm.pkl", "rb"))
-meta = json.load(open("runs/h1/meta.json"))
 chars = sorted(set(''.join(s['text'] for s in D['samples'])))
 CI = set(chars)
 PROMPT = 'The quick brown fox'
-vw = meta['val_writers']
+vw = HELD
 mine = {w: [s for s in D['samples'] if s['w'] == w] for w in vw}
 common = None
 for w in vw:

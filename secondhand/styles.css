@@ -100,6 +100,7 @@ button, input { font: inherit; color: inherit; }
 .prompt { margin: 0; color: var(--muted); }
 
 .prompt q {
+  white-space: nowrap;
   quotes: "“" "”";
   color: var(--text);
   font: italic 500 1.12rem var(--serif);
@@ -142,6 +143,23 @@ button, input { font: inherit; color: inherit; }
   gap: 8px 16px;
   margin-top: 10px;
 }
+
+.extra-pad { margin-top: 14px; }
+.extra-pad .prompt { margin: 0 0 8px; }
+
+.more {
+  margin-left: auto;
+  border: 0;
+  padding: 4px 0;
+  cursor: pointer;
+  background: transparent;
+  color: var(--pupil);
+  font-size: 0.9rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--rule);
+}
+.more:hover { text-decoration-color: currentColor; }
 
 .pad-actions { display: flex; gap: 6px; }
 

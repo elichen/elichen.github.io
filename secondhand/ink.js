@@ -49,11 +49,18 @@
 
   // Estimate tilt, baseline and x-height of a written prompt line.
   function measure(strokes, calib) {
-    let ymin = Infinity, ymax = -Infinity;
-    for (const s of strokes) for (const p of s) { ymin = Math.min(ymin, p[1]); ymax = Math.max(ymax, p[1]); }
-    const h = Math.max(ymax - ymin, 1e-6);
-    const dense = [];
-    for (const s of strokes) for (const p of resampleStroke(s, h / 150, false)) dense.push(p);
+    let ymin = Infinity, ymax = -Infinity, length = 0;
+    for (const s of strokes) for (let i = 0; i < s.length; i++) {
+      const [x, y] = s[i];
+      ymin = Math.min(ymin, y);
+      ymax = Math.max(ymax, y);
+      if (i) length += Math.hypot(x - s[i - 1][0], y - s[i - 1][1]);
+    }
+    const h = ymax - ymin;
+    // A flat stroke has no letter height. Avoid resampling at a near-zero step.
+    if (!(h > 1)) return null;
+    const dense = [], step = Math.max(h / 150, length / 30000);
+    for (const s of strokes) for (const p of resampleStroke(s, step, false)) dense.push(p);
     let mx = 0, my = 0;
     for (const p of dense) { mx += p[0]; my += p[1]; }
     mx /= dense.length; my /= dense.length;
@@ -73,7 +80,7 @@
     const kept = strokes.filter((s) => s.length > 0);
     if (!kept.length) return null;
     const m = measure(kept, calib);
-    if (!(m.xh > 1)) return null;
+    if (!m || !(m.xh > 1)) return null;
     // The prompt itself leans a little in the training data (its letters, not the writers),
     // so remove only the visitor's extra tilt, as a shear about the line's centre.
     let xmin = Infinity;
