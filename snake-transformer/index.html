@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Snake Transformer — Step-by-Step Board Attention</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,500;1,6..72,500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <main class="page">
+        <header class="masthead">
+            <div class="masthead-top">
+                <a class="back-link" href="../index.html">&larr; elichen.github.io</a>
+                <span class="badge" id="backendBadge">Initializing&hellip;</span>
+            </div>
+            <div class="title-row">
+                <h1><em>Snake</em> Transformer</h1>
+                <div class="benchmark">
+                    <strong>98.2%</strong>
+                    <span class="benchmark-copy">
+                        <span class="bm-kicker">WIN RATE</span>
+                        <span class="bm-detail">982 / 1,000 unseen games</span>
+                    </span>
+                </div>
+            </div>
+        </header>
+
+        <section class="workbench">
+            <div class="stage-column">
+                <div class="stage-title">
+                    <h2>Live board <small>20 &times; 20</small></h2>
+                    <label class="rank" title="Visualize body vacate-rank feature (tail clears first)">
+                        <input type="checkbox" id="chkRank" checked>
+                        Vacate rank
+                        <span>Tail</span>
+                        <i></i>
+                        <span>Head</span>
+                    </label>
+                </div>
+
+                <div class="board-frame">
+                    <canvas id="boardCanvas" width="640" height="640" aria-label="20x20 Snake board with live attention overlay"></canvas>
+                    <div id="loadingOverlay" class="loading-overlay">
+                        <div class="spinner"></div>
+                        <div class="loading-title" id="loadingTitle">Loading Transformer weights&hellip;</div>
+                        <div class="loading-sub" id="loadingSub">~1.1 MB FP16 &middot; WebGPU / JS</div>
+                    </div>
+                </div>
+
+                <div class="controls-bar">
+                    <div class="btn-group">
+                        <button id="btnPlayPause" class="ctrl-btn primary" type="button" title="Play / Pause (Space)">Pause</button>
+                        <button id="btnBack" class="ctrl-btn" type="button" title="Step backward one move (Left Arrow)">&larr; Back</button>
+                        <button id="btnStep" class="ctrl-btn" type="button" title="Step forward one move (Right Arrow)">Step &rarr;</button>
+                        <button id="btnReset" class="ctrl-btn" type="button" title="New episode (R)">Reset</button>
+                    </div>
+                    <div class="speed-control">
+                        <label for="speedSelect">Speed</label>
+                        <select id="speedSelect">
+                            <option value="2">2 Hz</option>
+                            <option value="8">8 Hz</option>
+                            <option value="24" selected>24 Hz</option>
+                            <option value="60">60 Hz</option>
+                            <option value="180">Max</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="scrubber-bar">
+                    <span class="mono-subtle" id="scrubberLabel">Move 0</span>
+                    <input id="historyScrubber" type="range" min="0" max="0" value="0" aria-label="Move history scrubber">
+                    <span class="mono-subtle" id="scrubberHint">&larr; / &rarr; step &middot; Space pause</span>
+                </div>
+            </div>
+
+            <aside class="inspector-column">
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Attention</h2>
+                        <div class="toggle-group">
+                            <label class="toggle-inline">
+                                <input type="checkbox" id="chkAttention" checked>
+                                <span>Heat</span>
+                            </label>
+                            <label class="toggle-inline">
+                                <input type="checkbox" id="chkRays" checked>
+                                <span>Rays</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="query-status">
+                        <span id="queryLabel">Query &middot; <strong>Snake head</strong></span>
+                        <button id="btnFollowHead" class="link-btn hidden" type="button">Follow head</button>
+                    </div>
+
+                    <div class="selector-row">
+                        <span class="selector-lbl">Layer</span>
+                        <div class="segmented" id="layerTabs"></div>
+                    </div>
+
+                    <div class="selector-row">
+                        <span class="selector-lbl">Head</span>
+                        <div class="segmented" id="headTabs"></div>
+                    </div>
+
+                    <div class="mini-heads" id="miniHeadsGrid"></div>
+
+                    <div class="heat-scale" aria-hidden="true">
+                        <span>Low</span>
+                        <i></i>
+                        <span>High &middot; relative to peak</span>
+                    </div>
+
+                    <div class="focus-bar" id="focusBar" title="Attention mass across board cell types">
+                        <div class="fb-food" id="fbFood"></div>
+                        <div class="fb-near" id="fbNear"></div>
+                        <div class="fb-body" id="fbBody"></div>
+                        <div class="fb-tail" id="fbTail"></div>
+                        <div class="fb-self" id="fbSelf"></div>
+                        <div class="fb-open" id="fbOpen"></div>
+                    </div>
+                    <div class="focus-legend">
+                        <span><i class="fb-food"></i>Food <b id="pctFood">0%</b></span>
+                        <span><i class="fb-near"></i>Near body <b id="pctNear">0%</b></span>
+                        <span><i class="fb-body"></i>Far body <b id="pctBody">0%</b></span>
+                        <span><i class="fb-tail"></i>Tail <b id="pctTail">0%</b></span>
+                        <span><i class="fb-self"></i>Head <b id="pctSelf">0%</b></span>
+                        <span><i class="fb-open"></i>Open <b id="pctOpen">0%</b></span>
+                    </div>
+
+                    <div class="targets-block">
+                        <div class="targets-kicker">Top targets</div>
+                        <div class="top-targets" id="topTargets"></div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Next move</h2>
+                        <span class="mono-subtle">Greedy policy</span>
+                    </div>
+                    <div class="action-bars">
+                        <div class="action-row" id="actRow0">
+                            <span class="act-name">Left</span>
+                            <div class="bar-track"><div class="bar-fill" id="actBar0"></div></div>
+                            <span class="act-pct" id="actPct0">33%</span>
+                        </div>
+                        <div class="action-row" id="actRow1">
+                            <span class="act-name">Straight</span>
+                            <div class="bar-track"><div class="bar-fill" id="actBar1"></div></div>
+                            <span class="act-pct" id="actPct1">33%</span>
+                        </div>
+                        <div class="action-row" id="actRow2">
+                            <span class="act-name">Right</span>
+                            <div class="bar-track"><div class="bar-fill" id="actBar2"></div></div>
+                            <span class="act-pct" id="actPct2">33%</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Episode</h2>
+                        <span class="mono-subtle" id="latencyReadout">&mdash; ms</span>
+                    </div>
+                    <div class="stat-grid">
+                        <div class="stat">
+                            <span class="stat-val" id="statScore">0</span>
+                            <span class="stat-lbl">Score</span>
+                        </div>
+                        <div class="stat">
+                            <span class="stat-val" id="statFill">0.8%</span>
+                            <span class="stat-lbl">Fill</span>
+                        </div>
+                        <div class="stat">
+                            <span class="stat-val" id="statSpf">&mdash;</span>
+                            <span class="stat-lbl">SPF</span>
+                        </div>
+                        <div class="stat">
+                            <span class="stat-val" id="statWins">0 / 0</span>
+                            <span class="stat-lbl">Wins</span>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </section>
+
+        <section class="notes">
+            <div class="notes-grid">
+                <article>
+                    <h3>What the snake sees</h3>
+                    <p>
+                        Each of the 400 cells carries 11 observable inputs (<code>obs_version=2</code>) &mdash;
+                        head, occupancy, food, board fill, normalized row and column, both offsets from the head,
+                        tail, vacate rank and the fraction of the stall timer used.
+                    </p>
+                    <p>
+                        Rank runs from 1 at the tail to the snake&rsquo;s length at the head. The model receives
+                        rank divided by 400. The gradient spans the current length so you can see which cells
+                        will clear first.
+                    </p>
+                </article>
+                <article>
+                    <h3>How it chooses</h3>
+                    <p>
+                        Four layers with 128 dimensions and four attention heads each use axial 2D RoPE to
+                        encode rows and columns. The policy combines the head cell with the board average and
+                        picks the most probable move without search, BFS or action masking.
+                    </p>
+                    <p>
+                        Flood-fill and tail reachability were auxiliary training losses. Both prediction heads
+                        were removed for export, leaving 564,995 actor parameters in about 1.1&nbsp;MB of FP16 weights.
+                    </p>
+                </article>
+                <article>
+                    <h3>How it scored</h3>
+                    <p>
+                        The policy filled the board in 982 of 1,000 unseen games. It averaged 395.2 out of 397
+                        food items and 40.9 steps per item. It won all 200 development games.
+                    </p>
+                    <p>
+                        The live episode counters track this browser session. Pinning a cell changes the
+                        attention visualization without changing the policy&rsquo;s decision.
+                    </p>
+                </article>
+            </div>
+        </section>
+    </main>
+
+    <script src="transformer-agent.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
