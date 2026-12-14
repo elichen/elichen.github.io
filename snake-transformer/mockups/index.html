@@ -1,28 +1,4 @@
 <!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:,"><title>Snake Transformer • Attention explorer</title>
-<link rel="stylesheet" href="style.css">
-<body>
-<header><div class="wrap">
-<div class="brand"><svg width="35" height="35" viewBox="0 0 36 36"><path d="M5 29H23Q31 29 31 22T23 15H12Q6 15 6 10T12 5H25" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"/><rect x="20" y="0" width="13" height="10" rx="4" fill="currentColor"/><circle cx="29" cy="3" r="1.5"/><circle cx="29" cy="7" r="1.5"/></svg>Snake Transformer</div>
-<span class="score">Score <b id="score"></b></span>
-</div></header>
-<main class="wrap">
-<div class="status"><h1>Attention heatmap</h1><small id="state">Loading model</small></div>
-<p>Brighter blue means more attention from the outlined cell.</p>
-<div class="board">
-<canvas id="board" width="1000" height="1000" tabindex="0" aria-label="Snake attention heatmap. Use arrow keys to inspect a cell, Enter to select it and Escape to follow the head."></canvas>
-<output id="tip" hidden></output>
-</div>
-<div class="scale">0% <i></i> <span id="peak"></span></div>
-<div class="source">From <strong id="source"></strong> <button id="follow" hidden>Follow head</button></div>
-<p class="hint">Hover for a percentage. Click a cell to see where it looks.</p>
-<div class="transport"><button id="play" disabled>▶ &nbsp;Play</button><button id="back" title="Previous move" aria-label="Previous move">❮</button><button id="step" title="Next move" aria-label="Next move">❯</button><button id="reset" title="Restart example" aria-label="Restart example">↺</button><select id="speed" aria-label="Playback speed"><option value="1">1 move/s</option><option value="4" selected>4 moves/s</option><option value="12">12 moves/s</option></select></div>
-
-<div class="decision"><span>Step <b id="move"></b></span>Next move <strong id="action">…</strong><span id="confidence"></span></div>
-<details><summary>Advanced</summary><p>This example starts mid-game. Each layer has four attention heads. Inspect one or average all four.</p>
-<label>Layer <select id="layer"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
-<label>Attention head <select id="head"><option>Average</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label></details>
-</main>
-<script src="../transformer-agent.js"></script><script src="sim.js"></script><script src="ui.js"></script>
-</body></html>
+<meta http-equiv="refresh" content="0;url=../">
+<title>Snake Transformer</title>
+<a href="../">Open Snake Transformer</a>
