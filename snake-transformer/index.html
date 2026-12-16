@@ -28,7 +28,7 @@
         <h1>Attention heatmap</h1>
         <small id="state">Loading model</small>
       </div>
-      <p>Brighter blue means more attention from the outlined cell.</p>
+      <p id="subtitle">Peak attention across all 16 heads from the outlined cell.</p>
       <div class="board">
         <canvas
           id="board"
@@ -43,7 +43,7 @@
       <div class="source">
         From <strong id="source"></strong> <button id="follow" hidden>Follow head</button>
       </div>
-      <p class="hint">Hover for a percentage. Click a cell to see where it looks.</p>
+      <p class="hint">Hover for %. Click a cell to see where it looks. Drag food to test.</p>
       <div class="transport">
         <button id="play" disabled>▶ &nbsp;Play</button
         ><button id="back" title="Previous move" aria-label="Previous move">❮</button
@@ -60,29 +60,31 @@
       </div>
 
       <div class="decision">
-        <span>Step <b id="move"></b></span>Next move <strong id="action">…</strong
-        ><span id="confidence"></span>
+        <span>Step <b id="move"></b></span>
+        <span class="probs" id="probs" aria-label="Next move probabilities">…</span>
       </div>
       <details>
         <summary>Advanced</summary>
-        <p>Each layer has four attention heads. Inspect one or average all four.</p>
+        <p>Inspect all 16 heads at once (per-cell peak) or isolate a single layer and head.</p>
         <label
           >Layer
           <select id="layer">
-            <option>1</option>
-            <option>2</option>
-            <option selected>3</option>
-            <option>4</option>
+            <option value="all" selected>All (peak)</option>
+            <option value="0">1</option>
+            <option value="1">2</option>
+            <option value="2">3</option>
+            <option value="3">4</option>
           </select></label
         >
         <label
           >Attention head
-          <select id="head">
-            <option>Average</option>
-            <option>1</option>
-            <option selected>2</option>
-            <option>3</option>
-            <option>4</option>
+          <select id="head" disabled>
+            <option value="peak" selected>Peak</option>
+            <option value="avg">Average</option>
+            <option value="0">1</option>
+            <option value="1">2</option>
+            <option value="2">3</option>
+            <option value="3">4</option>
           </select></label
         >
         <p id="stats"></p>

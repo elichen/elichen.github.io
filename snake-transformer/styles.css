@@ -71,7 +71,7 @@ b,
 small,
 .scale,
 output,
-#confidence {
+.probs {
   font: 500 13px Plex;
 }
 small {
@@ -101,6 +101,13 @@ canvas {
   cursor: crosshair;
   outline: 1px solid var(--line);
 }
+canvas.grab {
+  cursor: grab;
+}
+canvas.grabbing {
+  cursor: grabbing;
+  touch-action: none;
+}
 canvas:focus-visible {
   outline: 2px solid var(--accent);
 }
@@ -111,6 +118,7 @@ output {
   padding: 5px 9px;
   border-radius: 6px;
   pointer-events: none;
+  white-space: nowrap;
   box-shadow: 0 2px 8px #0006;
 }
 .scale i {
@@ -162,16 +170,24 @@ select {
   color: var(--bg);
   min-width: 100px;
 }
-button:disabled {
+button:disabled,
+select:disabled {
   opacity: 0.42;
   cursor: default;
 }
 button:enabled:hover,
-select:hover {
+select:enabled:hover {
   outline: 1px solid var(--sub);
 }
 .decision span:first-child {
   margin-right: auto;
+}
+.probs {
+  display: flex;
+  gap: 12px;
+}
+.probs .best {
+  color: var(--accent);
 }
 details {
   border-top: 1px solid var(--line);
