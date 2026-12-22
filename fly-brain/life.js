@@ -102,7 +102,7 @@ export class Life {
         this.alignQuat([Math.cos(this.heading() / 2), 0, 0, Math.sin(this.heading() / 2)]);
         this.model.opt.timestep = WALK_H;
         Object.values(W.buf).forEach(b => b.fill(0)); W.nbuf = 0;
-        W.setRef(d.qpos[f], d.qpos[f + 1], this.heading());
+        W.setRef(d.qpos[f], d.qpos[f + 1], this.heading()); W.cord?.reset();
         // what the feet stand on: the table, or the flat top of something on it. The walking policy knows flat ground only, and measures its height from there.
         const low = Math.min(...this.feet.map(c => d.xpos[3 * c + 2]));
         this.floor = W.floor = low > 0.3 ? low - 0.008 : 0;

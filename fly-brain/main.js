@@ -7,7 +7,7 @@ import { isClear, TABLE } from './day.js';
 import { SWATTER } from './things.js';
 import { WingSound } from './audio.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e4f7f82c373c5c56b61d21944b77b567f8f1c18a/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f316bb617e6b9844eb289d71bc528578d31f7ace/fly-brain/';
 
 const css = name => getComputedStyle(document.body).getPropertyValue(name).trim();
 if (new URLSearchParams(location.search).get('palette')) document.body.dataset.palette = new URLSearchParams(location.search).get('palette');
@@ -223,12 +223,15 @@ function poseWorld(m) {
     }
 }
 
+let cordCells = null;
 function onSpikes(m) {
     if (m.t < t) { lastSpike.fill(-1e9); points.geometry.attributes.lastSpike.needsUpdate = true; spikeTex.needsUpdate = true; }   // after Reset, or a neuron with a spike 'in the future' stays lit until the clock gets there
     t = m.t; latest = m;
     const s = m.spikes;
     for (let k = 0; k < s.length; k += 2) lastSpike[s[k + 1]] = s[k] * 1e-4;
-    if (s.length) { points.geometry.attributes.lastSpike.needsUpdate = true; spikeTex.needsUpdate = true; }
+    // a cord cell glows as much as it is above its average: the time of a spike that would glow that much now
+    if (m.cord && cordCells) for (let k = 0; k < cordCells.length; k++) if (m.cord[k] > 12) lastSpike[cordCells[k]] = Math.max(lastSpike[cordCells[k]], t + FLASH * Math.log(m.cord[k] / 255));
+    if (s.length || m.cord) { points.geometry.attributes.lastSpike.needsUpdate = true; spikeTex.needsUpdate = true; }
     flyView.update(m);
     poseBlur(m);
     poseWorld(m);
@@ -266,6 +269,7 @@ worker.onmessage = e => {
     else if (m.type === 'building') status.textContent = 'Building the fly…';
     else if (m.type === 'error') status.textContent = `Could not start the model: ${m.message}`;
     else if (m.type === 'body') { flyView.build(m); buildBlur(m); sound = new WingSound(m.pattern); }
+    else if (m.type === 'cord') cordCells = m.cells;
     else if (m.type === 'ready') { status.textContent = ''; document.body.classList.add('ready'); arrive(); for (const b of document.querySelectorAll('.console button')) b.disabled = false; }
     else if (m.type === 'spikes' && points) onSpikes(m);
 };

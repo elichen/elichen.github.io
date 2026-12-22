@@ -1,7 +1,7 @@
 // The whole cycle on one body through life.js, as the page will run it: walk -> take off -> fly -> land -> walk -> take off again.
 //   node tools/life.mjs <full body dir> [trials] [LANDING overrides as JSON]
 import fs from 'node:fs'; import loadMujoco from '@mujoco/mujoco';
-import { Walker, WasmPolicy } from '../walker.js';
+import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs';
 import { Flyer } from '../flyer.js';
 import { Life, TAKEOFF, LANDING } from '../life.js';
 const dir=process.argv[2], N=+(process.argv[3]||6), over=JSON.parse(process.argv[4]||'{}'); let seed=7; const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/2**32;};
@@ -11,7 +11,7 @@ const m=mujoco.MjModel.from_xml_string(fs.readFileSync(`${dir}/fly.xml`,'utf8'),
 const wasm=await WebAssembly.compile(fs.readFileSync('engine.wasm'));
 const load=(p,shape)=>{const b=fs.readFileSync(p);const e=new WebAssembly.Instance(wasm).exports;return new WasmPolicy(e,new Float32Array(b.buffer,b.byteOffset,b.length/4),shape);};
 const wm=JSON.parse(fs.readFileSync('policy/walk.json')), fm=JSON.parse(fs.readFileSync('policy/fly.json'));
-const W=new Walker(mujoco,m,d,wm,load('policy/walk.bin')); const F=new Flyer(mujoco,m,d,fm,load('policy/fly.bin',[104,256,2,12]));
+const W=legs(mujoco, m, d, wasm); const F=new Flyer(mujoco,m,d,fm,load('policy/fly.bin',[104,256,2,12]));
 const L=new Life(mujoco,m,d,W,F,TAKEOFF,{...LANDING,...over});
 const f=F.freeq, wait=(T,fn)=>{let t=0;while(t<T){t+=L.step();fn&&fn();if(!Number.isFinite(d.qpos[f]))return false;}return true;};
 const reset=(h)=>{mujoco.mj_resetData(m,d);m.opt.timestep=2e-4;W.setState(wm.qpos0);for(const q of F.wq)d.qpos[q]=m.qpos_spring[q];d.qpos[f+3]=Math.cos(h/2);d.qpos[f+4]=0;d.qpos[f+5]=0;d.qpos[f+6]=Math.sin(h/2);mujoco.mj_forward(m,d);L.startWalking();};

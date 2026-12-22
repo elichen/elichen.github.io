@@ -2,14 +2,16 @@
 // In: {type: 'swat', side} | {type: 'food', x, y} | {type: 'reset'} | {type: 'pause', on} | {type: 'slow', on}
 import loadMujoco from 'https://cdn.jsdelivr.net/npm/@mujoco/mujoco@3.14.0/mujoco.js';
 import { Day } from './day.js';
-import { Walker, WasmPolicy } from './walker.js';
+import { WasmPolicy } from './walker.js';
+import { loadCord, CordWalker } from './cord.js';
 import { Flyer } from './flyer.js';
 import { addThings } from './things.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e4f7f82c373c5c56b61d21944b77b567f8f1c18a/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f316bb617e6b9844eb289d71bc528578d31f7ace/fly-brain/';
 
 const BUDGET = 25, STEP = 1e-4, SLOW = 0.02, BLUR = 12, BLUR_EVERY = 2;
 let timeScale = 1, wings = [], ring = null, ringAt = 0, ctrlCount = 0;
+let cordCells = null, inCord = null, usual = null;   // the nerve cord's cells (their numbers in the whole model), and each one's average activity over the last half second
 let w = null, day = null, paused = false, dirty = false, clockStart = 0, simStart = 0, samples = [], spikeTotal = 0, spikeRate = 0;
 
 const get = async url => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return r; };
@@ -19,10 +21,10 @@ async function load() {
     const xml = await get('body/fly.xml').then(r => r.text());
     const files = {};
     await Promise.all(names.map(async n => { files[n] = new Uint8Array(await get(`body/meshes/${n}`).then(r => r.arrayBuffer())); }));
-    const [bin, res, neurons, wm, fm, wp, fp, mujoco] = await Promise.all([
+    const [bin, res, neurons, wm, fm, cb, cj, fp, mujoco] = await Promise.all([
         get('engine.wasm').then(r => r.arrayBuffer()), get(MODEL_FILES + 'model/banc.gz'), get(MODEL_FILES + 'model/neurons.json').then(r => r.json()),
         get(MODEL_FILES + 'policy/walk.json').then(r => r.json()), get(MODEL_FILES + 'policy/fly.json').then(r => r.json()),
-        get(MODEL_FILES + 'policy/walk.bin').then(r => r.arrayBuffer()), get(MODEL_FILES + 'policy/fly.bin').then(r => r.arrayBuffer()), loadMujoco(),
+        get(MODEL_FILES + 'model/cord.bin').then(r => r.arrayBuffer()), get(MODEL_FILES + 'model/cord.json').then(r => r.json()), get(MODEL_FILES + 'policy/fly.bin').then(r => r.arrayBuffer()), loadMujoco(),
     ]);
     const total = Number(res.headers.get('content-length')) || 28729403;
     let loaded = 0;
@@ -39,7 +41,8 @@ async function load() {
     for (const [name, b] of Object.entries(files)) vfs.addBuffer(name, b);
     const m = mujoco.MjModel.from_xml_string(addThings(xml), vfs), d = new mujoco.MjData(m);
     vfs.delete();
-    const walker = new Walker(mujoco, m, d, wm, new WasmPolicy(fresh(), new Float32Array(wp)));
+    cordCells = Uint32Array.from(cj.index); inCord = new Uint8Array(n); for (const i of cordCells) inCord[i] = 1; usual = new Float32Array(cordCells.length);
+    const walker = new CordWalker(mujoco, m, d, wm, loadCord(fresh(), new Uint8Array(cb)));
     const flyer = new Flyer(mujoco, m, d, fm, new WasmPolicy(fresh(), new Float32Array(fp), [104, 256, 2, 12]));
     day = new Day(mujoco, m, d, walker, flyer, w, neurons, (Math.random() * 2 ** 32) >>> 0);
     day.newDay();
@@ -57,6 +60,7 @@ async function load() {
         ringAt = (ringAt + 1) % BLUR;
     };
     postMessage({ type: 'body', ...describe(mujoco, m), wings, blurCopies: BLUR, pattern: fm.pattern });
+    postMessage({ type: 'cord', cells: cordCells });
     postMessage({ type: 'ready', n });
     restart();
     tick();
@@ -86,6 +90,16 @@ function restart() { clockStart = performance.now(); simStart = now(); }
 const soon = new MessageChannel();
 soon.port1.onmessage = () => tick();
 
+// How far each cord cell is above its own recent average, 0 to 255. While the cord moves the legs, the page shows this for its cells and not the spikes that the
+// whole-brain model makes for the same cells, which move nothing.
+let cordAt = 0;
+function cordGlow() {
+    const r = day.W.cord.rates(), out = new Uint8Array(r.length), k = Math.min(1, Math.max(0, now() - cordAt) / 0.5);
+    cordAt = now();
+    for (let i = 0; i < r.length; i++) { out[i] = 255 * Math.min(1, Math.max(0, r[i] - usual[i])); usual[i] += k * (r[i] - usual[i]); }
+    return out;
+}
+
 function tick() {
     let behind = false;
     if (!paused || dirty) {   // a change made while paused still shows
@@ -107,14 +121,15 @@ function tick() {
         const [r0, s0, n0] = samples[0];
         if (now() > s0) spikeRate = (spikeTotal - n0) / (now() - s0);   // per simulated second; paused, the last value stays
         const speed = real > r0 ? (now() - s0) / ((real - r0) / 1000) / timeScale : 1;
+        const walking = day.life.mode === 'walk', cord = walking ? cordGlow() : null;
         let len = 0;
         for (const p of out) len += p.length;
-        const spikes = new Uint32Array(len);
-        let o = 0;
-        for (const p of out) { spikes.set(p, o); o += p.length; }
+        let spikes = new Uint32Array(len), o = 0;
+        for (const p of out) for (let k = 0; k < p.length; k += 2) if (!walking || !inCord[p[k + 1]]) { spikes[o++] = p[k]; spikes[o++] = p[k + 1]; }
+        spikes = spikes.slice(0, o);
         const d = day.data, xpos = Float64Array.from(d.geom_xpos), xmat = Float64Array.from(d.geom_xmat), blur = ring.slice(), L = day.life;
         const flapping = L.mode === 'launch' || L.mode === 'fly' || L.mode === 'descend';
-        postMessage({ type: 'spikes', spikes, t: now(), speed, spikeRate, xpos, xmat, fly: day.F.position(),
+        postMessage({ type: 'spikes', spikes, cord, t: now(), speed, spikeRate, xpos, xmat, fly: day.F.position(),
             mode: L.mode, perched: L.mode === 'walk' && L.floor > 0, hunger: day.hunger, bored: day.bored, goal: day.goal && { x: day.goal.x, y: day.goal.y, why: day.goal.why }, eating: !!day.eating,
             foods: day.foods.map(f => [f.x, f.y, f.r, f.amount]), object: day.object && { at: day.object.at, normal: day.object.normal, hit: day.object.hit },
             rates: { oDN1: day.oDN1.rate, GF: Math.max(day.gfL.rate, day.gfR.rate), slow: Math.max(day.slowL.rate, day.slowR.rate), MN9: day.mouth.MN9.rate, dnL: day.dnL.rate, dnR: day.dnR.rate },

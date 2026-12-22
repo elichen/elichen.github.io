@@ -1,7 +1,8 @@
 // A fly's day, no page: what it does and how often the handovers fail.
 //   node tools/day.mjs <full body dir> [sim seconds] [seed] [swat every s]      NUMB=1: without the body's sensory neurons
+//   CORD=<dir with cord.bin>: the nerve cord moves the legs; CORD=policy: flybody's walking policy does
 import fs from 'node:fs'; import zlib from 'node:zlib'; import loadMujoco from '@mujoco/mujoco';
-import { Walker, WasmPolicy } from '../walker.js';
+import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs';
 import { Flyer } from '../flyer.js';
 import { Day, FOODS } from '../day.js';
 import { addThings, BOUNDS } from '../things.js';
@@ -11,7 +12,7 @@ for(const f of fs.readdirSync(`${dir}/meshes`)) vfs.addBuffer(f,new Uint8Array(f
 const m=mujoco.MjModel.from_xml_string(process.env.FLAT?fs.readFileSync(`${dir}/fly.xml`,'utf8'):addThings(fs.readFileSync(`${dir}/fly.xml`,'utf8')),vfs); const d=new mujoco.MjData(m); // FLAT=1: nothing on the table
 const wasm=await WebAssembly.compile(fs.readFileSync('engine.wasm')),bytes=zlib.gunzipSync(fs.readFileSync('model/banc.gz')),n=JSON.parse(fs.readFileSync('model/neurons.json'));
 const load=(p,shape)=>{const b=fs.readFileSync(p);const e=new WebAssembly.Instance(wasm).exports;return new WasmPolicy(e,new Float32Array(b.buffer,b.byteOffset,b.length/4),shape);};
-const W=new Walker(mujoco,m,d,JSON.parse(fs.readFileSync('policy/walk.json')),load('policy/walk.bin')); W.meta=JSON.parse(fs.readFileSync('policy/walk.json'));
+const W=legs(mujoco,m,d,wasm);
 const F=new Flyer(mujoco,m,d,JSON.parse(fs.readFileSync('policy/fly.json')),load('policy/fly.bin',[104,256,2,12]));
 const b=new WebAssembly.Instance(wasm).exports;const p=b.alloc(bytes.length);new Uint8Array(b.memory.buffer,p,bytes.length).set(bytes);b.init(p,bytes.length,seed);
 const D=new Day(mujoco,m,d,W,F,b,n,seed*7919);

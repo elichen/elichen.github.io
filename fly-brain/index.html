@@ -40,13 +40,13 @@
     <main class="rooms prose" id="article">
         <section class="room" id="what">
 <div class="byline">
-        <div><h3>Published</h3><p>October 30, 2026. Updated November 9, 2026</p></div>
+        <div><h3>Published</h3><p>October 30, 2026. Updated December 22, 2026</p></div>
         <div><h3>Connectome</h3><p>BANC, version 888: brain and nerve cord</p></div>
         <div><h3>Model</h3><p>Shiu et al. 2024, with two changes by us. Without these changes, the engine makes the same spikes as their Brian 2 code on FlyWire</p></div>
-        <div><h3>Body</h3><p>flybody (Vaxenburg et al. 2025), with its trained walking and flight policies</p></div>
+        <div><h3>Body</h3><p>flybody (Vaxenburg et al. 2025), with its trained flight policy</p></div>
     </div>
 
-        <p class="lede">One fly lives on a kitchen table, with one body and one connectome. The fly gets hungry and goes to sugar: it walks if the sugar is near and flies if the sugar is far. It lands, eats, gets bored and goes to a different place. <strong>This is not a whole fly made from the connectome.</strong> The brain model makes some of the decisions. Trained policies move the body, and stated rules do the rest.</p>
+        <p class="lede">One fly lives on a kitchen table, with one body and one connectome. The fly gets hungry and goes to sugar: it walks if the sugar is near and flies if the sugar is far. It lands, eats, gets bored and goes to a different place. <strong>This is not a whole fly made from the connectome.</strong> The brain model makes some of the decisions. The wiring of the nerve cord moves the legs, but we had to fit the numbers that a connectome does not contain, and a scrambled wiring walks as well. A trained policy moves the wings, and stated rules do the rest.</p>
         <table class="text">
             <thead><tr><th>What happens</th><th>What does it</th><th>From the connectome?</th></tr></thead>
             <tbody>
@@ -60,9 +60,10 @@
                 <tr><td>See</td><td>A rule changes the geometry of the object into input to the looming neurons: how fast the object grows, and how large it is. The model has no eyes.</td><td>No</td></tr>
                 <tr><td>Feel its body</td><td>The sensory neurons of the legs, the wing bases and the halteres fire with the joints, the loads and the wingbeat of the body. In the model, they make motor neurons fire.</td><td>Which neurons, yes. We chose the rules from the body to the firing.</td></tr>
                 <tr><td>Serotonin, adaptation</td><td>Our two changes to the model. See below.</td><td>No</td></tr>
-                <tr><td>Move the legs and wings</td><td>flybody's two trained policies <a href="#ref-3" class="cite">[3]</a>. The motor neurons of the legs and wings fire, but they do not move the legs and wings.</td><td>No</td></tr>
-                <tr><td>Take off and land</td><td>Stated rules between the two policies. See below.</td><td>No</td></tr>
-                <tr><td>Get up after a fall</td><td>One fixed move of the legs and wings turns the fly over. Then the walking policy stands it up.</td><td>No</td></tr>
+                <tr><td>Move the legs</td><td>The leg circuits of the nerve cord: 15,301 neurons. Their 391 motor neurons pull the muscles that BANC names. <a href="#walk">See below.</a></td><td>The wiring, yes. The walk, no: we fitted the cells to a walking policy, and a scrambled wiring learns it too.</td></tr>
+                <tr><td>Move the wings</td><td>flybody's trained flight policy <a href="#ref-3" class="cite">[3]</a>. The motor neurons of the wings fire, but they do not move the wings.</td><td>No</td></tr>
+                <tr><td>Take off and land</td><td>Stated rules between the nerve cord and the flight policy. See below.</td><td>No</td></tr>
+                <tr><td>Get up after a fall</td><td>One fixed move of the legs and wings turns the fly over. Then the nerve cord stands it up.</td><td>The move, no</td></tr>
                 <tr><td>What stands on the table</td><td>Solid shapes in the physics. The fly collides with them. Its goals and paths go around them.</td><td>No</td></tr>
             </tbody>
         </table>
@@ -70,7 +71,7 @@
 
         <section class="room" id="takeoff">
         <h2>Takeoff and landing, with no new policy</h2>
-        <p>flybody's fly walks with one policy and flies with another. Neither policy learned to change to the other. We first trained a takeoff policy with PPO on 2,048 flies on a GPU. This failed: after about 10.6 million steps, no fly reached flight, and each episode ended after about 0.11 s. We stopped the training.</p>
+        <p>flybody's fly walks with one policy and flies with another. We did this work with both policies. On this page now, the nerve cord does the work of the walking policy. Neither policy learned to change to the other. We first trained a takeoff policy with PPO on 2,048 flies on a GPU. This failed: after about 10.6 million steps, no fly reached flight, and each episode ended after about 0.11 s. We stopped the training.</p>
         <p>Then we asked a simpler question: how much can the unchanged flight policy recover from? We started a fly in the air at zero speed, with its thorax at different angles. Then we told the policy to change gradually to cruise (<code>tools/catch.mjs</code>).</p>
         <table>
             <thead><tr><th>Thorax at the start</th><th>Largest error after it settles</th></tr></thead>
@@ -83,7 +84,7 @@
         </table>
         <p>So the legs have one job: lift the nose. Before a jump, a real fly sets its posture <a href="#ref-4" class="cite">[4]</a>. Our fly keeps its feet where they stand and moves its body. In 0.1 s, with the wings shut, the legs turn the body to 40° nose up and lift it by 0.4 mm. We calculate the joint angles for this posture from the positions of the feet. Then the flight policy starts the wings, on a path that begins at the fly's own pose, while the middle and hind legs push. If the nose is not up by 12°, the fly does not jump. We found the numbers of the push by random search.</p>
         <p>An earlier version of this page moved each leg joint to a fixed angle. That was correct for a fly that stood still after a landing. It was not correct after a walk: when the fly slows down and stops, its middle feet stand behind the center of its body, and the same leg movement turned the body onto its nose. In a test of this condition, 58 of 60 takeoffs tipped over (<code>tools/rear.mjs</code>). Most of the falls on the earlier page had this cause. With the calculated posture, 100 of 100 takeoffs in the same test flew, and 100 of 100 with the fast rear-up of 35 ms.</p>
-        <p>To land, the path falls to 0.8 cm at 4 cm/s and slows to a hover with the nose at 35°. The path then waits until the fly is almost still, and sinks. At the first touch of a foot, the wings shut and the walking policy takes over. Stillness matters: a touch at 2.5 cm/s or more often tipped the fly over. The rate of fall also matters. From 11 cm at 8 cm/s, the flight policy lost control in 7 of 9 descents, and at 3–5 cm/s in none of 28.</p>
+        <p>To land, the path falls to 0.8 cm at 4 cm/s and slows to a hover with the nose at 35°. The path then waits until the fly is almost still, and sinks. At the first touch of a foot, the wings shut and the nerve cord takes over the legs. Stillness matters: a touch at 2.5 cm/s or more often tipped the fly over. The rate of fall also matters. From 11 cm at 8 cm/s, the flight policy lost control in 7 of 9 descents, and at 3–5 cm/s in none of 28.</p>
         <p>One more problem took time to find. A rotation has two equal descriptions, <code>q</code> and <code>−q</code>, but a policy reads the numbers. When the heading of the fly passed 180°, the sign could disagree with the path, and the policy turned the fly onto its back. Now the signs agree at each change from one policy to the other.</p>
         <p>This is the full cycle: 40 trials, with new random seeds, from a walking start (<code>tools/life.mjs</code>):</p>
         <table>
@@ -123,25 +124,25 @@
 
         <section class="room" id="swat">
         <h2>Can you swat it?</h2>
-        <p>Yes, and from its left it is easy. The swatter is a solid square, 6 cm wide. It starts 30 cm away and aims at a standing fly. A hit is a contact between the swatter and any part of the fly. A hit knocks the fly down, and then the fly gets up (see <a href="#day">A day, in numbers</a>). Each row has 40 trials, and 80 where a row combines two speeds (<code>SWATTEST=20 node tools/day.mjs body</code>, two seeds). With the jump turned off, all 240 control trials are hits. The buttons on this page use 30 cm/s.</p>
+        <p>Yes, and from its left it is easy. The swatter is a solid square, 6 cm wide. It starts 30 cm away and aims at a standing fly. A hit is a contact between the swatter and any part of the fly. A hit knocks the fly down, and then the fly gets up (see <a href="#day">A day, in numbers</a>). Each row has 40 trials, and 80 where a row combines two speeds (<code>SWATTEST=20 node tools/day.mjs body</code>, two seeds). With the jump turned off, all 480 control trials are hits. The buttons on this page use 30 cm/s.</p>
         <table>
             <thead><tr><th>From</th><th class="word">Speed</th><th>Jumped</th><th>With the fast takeoff</th><th>Hit</th></tr></thead>
             <tbody>
-                <tr><td>Above</td><td class="word">30 cm/s</td><td>40 of 40</td><td>38</td><td>7</td></tr>
-                <tr><td>Above</td><td class="word">40 cm/s</td><td>40 of 40</td><td>33</td><td>26</td></tr>
-                <tr><td>Above</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td>74</td><td>79</td></tr>
+                <tr><td>Above</td><td class="word">30 cm/s</td><td>40 of 40</td><td>40</td><td>7</td></tr>
+                <tr><td>Above</td><td class="word">40 cm/s</td><td>40 of 40</td><td>34</td><td>26</td></tr>
+                <tr><td>Above</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td>66</td><td>80</td></tr>
                 <tr><td>Its right</td><td class="word">30 cm/s</td><td>40 of 40</td><td>40</td><td>13</td></tr>
-                <tr><td>Its right</td><td class="word">40 cm/s</td><td>40 of 40</td><td>40</td><td>34</td></tr>
-                <tr><td>Its right</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td>79</td><td>80</td></tr>
-                <tr><td>Its left</td><td class="word">30 cm/s</td><td>40 of 40</td><td><strong>0</strong></td><td>36</td></tr>
-                <tr><td>Its left</td><td class="word">40 cm/s</td><td>40 of 40</td><td><strong>0</strong></td><td>40</td></tr>
-                <tr><td>Its left</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td><strong>0</strong></td><td>80</td></tr>
+                <tr><td>Its right</td><td class="word">40 cm/s</td><td>40 of 40</td><td>39</td><td>32</td></tr>
+                <tr><td>Its right</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td>80</td><td>80</td></tr>
+                <tr><td>Its left</td><td class="word">30 cm/s</td><td>40 of 40</td><td><strong>1</strong></td><td>35</td></tr>
+                <tr><td>Its left</td><td class="word">40 cm/s</td><td>40 of 40</td><td><strong>0</strong></td><td>38</td></tr>
+                <tr><td>Its left</td><td class="word">60 or 90 cm/s</td><td>80 of 80</td><td><strong>1</strong></td><td>80</td></tr>
             </tbody>
         </table>
         <p>A real fly has two takeoffs <a href="#ref-5" class="cite">[5]</a>. In the fast takeoff, the giant fiber fires and the legs jump immediately. The fly has no time to set its posture, and it often tumbles in the air. In the slow takeoff, other descending neurons act first, and the fly sets its posture and lifts its wings before it jumps. Dombrovski et al. activated DNp04 and DNp11 in flies. These neurons gave takeoffs of the slow kind, and fewer takeoffs than the giant fiber gives <a href="#ref-18" class="cite">[18]</a>.</p>
         <p>Our fly has the two takeoffs also. Its usual rear-up takes 0.1 s. DNp04 and DNp11 start this rear-up when their mean firing on one side is more than 60 Hz. The giant fiber starts a rear-up of 35 ms when it fires at more than 30 Hz on one side. If the giant fiber fires during a slow rear-up, the fast rear-up replaces it. In the fly, one spike of the giant fiber is sufficient. In the model, the giant fiber also fires single spikes at weak input, so our threshold needs two spikes about 30 ms apart or less. We chose the two thresholds and the two times.</p>
         <p>The eye rule now follows the fly more closely. Ache et al. recorded the giant fiber during looming. It adds two signals: LC4 tells it how fast the object grows, and LPLC2 tells it how large the object is <a href="#ref-19" class="cite">[19]</a>. Our rule gives LC4, LPLC1 and LPLC4 an input in proportion to the rate of growth, with the full input at 2 rad/s. It gives LPLC2 a bell curve of the size, with its peak at 60° and a width of 15°, while the object grows. One LPLC2 neuron sees 60° at most <a href="#ref-20" class="cite">[20]</a>. We chose these numbers. An earlier version of this page gave no input to LPLC2.</p>
-        <p>The sides differ, and the table shows it. From the right eye, the giant fiber fires first, and the fly always takes the fast takeoff. From the left eye, the giant fiber fires too late or not at all, and the fly always takes the slow takeoff. So at 30 cm/s the swatter hits the fly in 36 of 40 trials from its left, in 13 from its right, and in 7 from above.</p>
+        <p>The sides differ, and the table shows it. From the right eye, the giant fiber fires first, and the fly almost always takes the fast takeoff (159 of 160). From the left eye, the giant fiber fires too late or not at all, and the fly almost always takes the slow takeoff (158 of 160). So at 30 cm/s the swatter hits the fly in 35 of 40 trials from its left, in 13 from its right, and in 7 from above.</p>
         <p>One neuron explains most of this difference. PVLP010 inhibits the giant fiber on its own side: 132 synapses on the left in BANC, and only 41 on the right. In FlyWire it has 113 and 137. Left PVLP010 also has more than twice the input of the right (5,344 synapses against 2,335). In a test without adaptation and with left looming input, we silenced left PVLP010, and the left giant fiber rose from 12 to 48 Hz. So the right PVLP010 of this one fly, or its reconstruction, is the unusual one. On FlyWire, the input that follows the rate of growth drives the giant fiber only weakly from either eye (0–14 Hz).</p>
         <p>With the earlier rule, the fly jumped only when the mean firing of the two giant fibers passed 20 Hz. From its left, the fly did not jump in 28 of 40 trials at 30 cm/s. An earlier version of this page also had no solid swatter: it counted a hit when the middle of the fly was inside the square as the square passed. The solid square hits more often, because it also touches the legs and the wings of a fly that has just left the table.</p>
         </section>
@@ -172,10 +173,10 @@
 
         <section class="room" id="day">
         <h2>A day, in numbers</h2>
-        <p>We made six runs of five simulated minutes with no swatter (<code>node tools/day.mjs body 300</code>). A run has about 10 flights and 6 meals. In these 30 minutes the fly canceled no takeoff, and we did not put it back on its feet.</p>
-        <p><strong>Getting up.</strong> Neither policy learned to stand up from a fall. On the earlier page we put a fallen fly back on its feet. Now the fly gets up by itself. One fixed move of the legs and the wings, 0.18 s long, turns the body over, and then the walking policy stands it up. We found this move by a random search of 1,440 moves, with no training (<code>tools/right.mjs</code>). From 150 new poses on its back, the fly got to its feet in 149. The move is not from recordings of flies. We did not compare it with the way a real fly gets up.</p>
-        <p>The fly has three tries. If it is still down, we put it back on its feet, and the page counts each time. In the six runs with no swatter, the fly did not fall. In three more runs of five minutes, a swatter came every 30 s. It came 27 times and hit the fly 11 times. The fly got up by itself 14 times, and we put it back once.</p>
-        <p>What stands on the table is solid (<code>tools/things.mjs</code>). We sent the fly low and straight at the jar, the mug and the bowl, with its path around them turned off. In 30 flights it did not go through one of them. It hit them, and after 10 of these flights we put it back on its feet. On a usual day the fly flies around these things, or above them at 12 cm. If it comes down on a flat top, it stands there and leaves by air: we put the fly on the jar, the mug and the plate 10 times each, and it stood, took off and came down on the table in all 30 trials. After one takeoff from the mug it fell, and we put it back.</p>
+        <p>We made six runs of five simulated minutes with no swatter (<code>node tools/day.mjs body 300</code>). A run has about 10 flights and 6 meals. In these 30 minutes the fly canceled no takeoff, and we did not put it back on its feet. The nerve cord moved the legs in all of them.</p>
+        <p><strong>Getting up.</strong> Neither the nerve cord nor the flight policy learned to stand up from a fall on the back. On the earlier page we put a fallen fly back on its feet. Now the fly gets up by itself. One fixed move of the legs and the wings, 0.18 s long, turns the body over, and then the nerve cord stands it up. We found this move by a random search of 1,440 moves, with no training (<code>tools/right.mjs</code>). From 300 new poses on its back, the fly got to its feet in 299. The move is not from recordings of flies. We did not compare it with the way a real fly gets up.</p>
+        <p>The fly has three tries. If it is still down, we put it back on its feet, and the page counts each time. In the six runs with no swatter, the fly got up by itself two times, both in one run. In three more runs of five minutes, a swatter came every 30 s. It came 27 times and hit the fly 8 times. The fly got up by itself 10 times, and we did not put it back.</p>
+        <p>What stands on the table is solid (<code>tools/things.mjs</code>). We sent the fly low and straight at the jar, the mug and the bowl, with its path around them turned off. In 30 flights it did not go through one of them. It hit them, and we never put it back on its feet. On a usual day the fly flies around these things, or above them at 12 cm. If it comes down on a flat top, it stands there and leaves by air: we put the fly on the jar, the mug and the plate 10 times each, and it stood, took off and came down on the table in all 30 trials.</p>
         </section>
 
         <section class="room" id="model" data-room="brain">
@@ -272,17 +273,41 @@
         </table>
         <p>Two results agree with the fly. In a blowfly, the sensory neurons of a haltere connect directly to the motor neuron of b1 on the same side <a href="#ref-22" class="cite">[22]</a>, and b1 fires in each wingbeat. In the model, one haltere drives b1 on its own side only. Without this input, b1 was silent in all our tests (see <a href="#dodge">Why it dodges</a>). The halteres also drive about half of the neck motor neurons. In flies, the halteres help to keep the head steady.</p>
         <p>The input does not change what the brain decides. With the leg sensors on, P9 drives oDN1 at 10 to 15 Hz, sugar decreases it to 5 Hz, and MN9 fires at 8 Hz. The model also goes back to rest: when the input stopped, the model was silent half a second later, in all runs. In flight the halteres make oDN1 fire, at about 30 Hz. The page reads oDN1 only when the fly is on the table.</p>
-        <p><strong>The loop is open at the muscles.</strong> The body moves the sensory neurons, and the sensory neurons move the motor neurons. But the motor neurons of the legs and wings still move nothing: the two policies do. A standing fly's brain is not silent now: its legs hold its weight, and about 25,000 spikes per second say so.</p>
+        <p>In this model the motor neurons fire, but they move nothing. A second model of the leg circuits closes the loop (<a href="#walk">Can it walk by itself?</a>). A standing fly's brain is not silent now: its legs hold its weight, and about 25,000 spikes per second say so.</p>
         </section>
 
         <section class="room" id="walkroom">
         <h2 id="walk">Can it walk by itself?</h2>
-                <p>No. A trained policy moves the legs on this page. We activated DNg100, a descending neuron that starts walking in real flies, at 50–200 Hz on BANC. About 80–110 of the 393 leg motor neurons fire, with no rhythm, and flexors and extensors of a joint fire together. A leg would become stiff and not step.</p>
-        <p>We then activated each of the 473 types of descending neuron in turn. 169 types make leg motor neurons fire. None makes a rhythm clearly above random firing, and none makes flexors and extensors alternate.</p>
-        <p>Pugliese et al. found a walking rhythm in a rate model of the nerve cord <a href="#ref-12" class="cite">[12]</a>. We wrote their model again from their Methods and ran it on BANC (<code>tools/rate_vnc.py</code>). Their result holds. With DNg100 driven at a moderate input, the networks of all six legs make a rhythm at 8–11 Hz in 8 of 8 runs. Most runs stop with stronger input.</p>
-        <p>We sent this rhythm to the legs of a tethered flybody fly (<code>tools/leg_drive.py</code>). Most feet move by less than 0.1 mm, one hind foot rises 0.27 mm, and the middle legs almost do not move.</p>
-        <p>Real flies give a clear test. Sapkal et al. activated DNg100 in flies with no head and little leg feedback. All six legs stepped, left and right alternated, and the legs kept a tripod <a href="#ref-13" class="cite">[13]</a>. The model on BANC does not do this (<code>tools/phase.py</code>, input 90).</p>
-        <p>Muscles that swing a front leg forward and back are about 45–75° apart, not 180°. The front legs are within about 35° of each other, not 180°. We tested the input that gives the clearest rhythm, and there is no tripod. So the connectome holds part of what walking needs, but this model does not walk from it.</p>
+        <p>Yes, with help, but a scrambled nerve cord walks as well. The wiring of the fly's nerve cord moves the legs on this page. An earlier version of the page used flybody's trained walking policy. Now that policy is only the teacher.</p>
+        <p><strong>The wiring alone does not walk.</strong> In the spiking model we activated DNg100, a descending neuron that starts walking in real flies, at 50–200 Hz. About 80–110 leg motor neurons fire, with no rhythm, and flexors and extensors of a joint fire together. We then activated each of the 473 types of descending neuron in turn. None makes flexors and extensors alternate. The rate model of Pugliese et al. <a href="#ref-12" class="cite">[12]</a> gives a rhythm on BANC, but it moves most feet by less than 0.1 mm, with no tripod (<code>tools/rate_vnc.py</code>, <code>tools/leg_drive.py</code>, <code>tools/phase.py</code>).</p>
+        <p>A connectome tells which neurons connect, with how many synapses. It does not tell how easily a cell fires, how fast it reacts, how strong its synapses are, or how strong a muscle is. So we kept what was measured, and fitted what was not.</p>
+        <table class="text">
+            <thead><tr><th>Part</th><th>Where it comes from</th></tr></thead>
+            <tbody>
+                <tr><td>15,301 neurons, 363,230 connections, 5.4 million synapses, and which of them excite or inhibit</td><td>BANC. Fixed.</td></tr>
+                <tr><td>Which motor neuron pulls which muscle of which leg</td><td>BANC. Fixed.</td></tr>
+                <tr><td>Which way each muscle moves the leg</td><td>Published anatomy <a href="#ref-23" class="cite">[23]</a>. Fixed, except one muscle with an unknown function.</td></tr>
+                <tr><td>What each sensory neuron feels</td><td>The joints and the load of its own leg only. We fitted what each one prefers.</td></tr>
+                <tr><td>Threshold, speed and synapse strength for each type of cell, and the force of each motor neuron: 37,992 numbers</td><td>Fitted.</td></tr>
+                <tr><td>The command</td><td>Speed goes to DNg97 (oDN1) and DNg100. A turn goes to DNa01, DNa02 and DNg13 on that side.</td></tr>
+            </tbody>
+        </table>
+        <p>To fit the numbers, the nerve cord moves the legs of 64 simulated flies, and it falls and stumbles. For each posture that it gets into, the walking policy tells what it would do there. We change the numbers so that the muscles do almost the same (<code>training/cord/</code>). The nerve cord gets no position, no path and no sense of balance. The policy has all of these.</p>
+        <p><strong>The control.</strong> Does the walk come from the fly's wiring, or from the fitted numbers? To test this, we scrambled the wiring and fitted it again in the same way, for the same time. Each connection kept its target, its number of synapses and its sign, but came from a different neuron of the same kind. The motor neurons kept their muscles, and the sensory neurons kept their legs.</p>
+        <p>The table compares them on the same body, for 12 runs of 2 s (<code>tools/gait.mjs</code>). The first three rows give the speed in cm/s, the steps per second of each foot, and the tripod score. The tripod score is 2 if the front and hind foot of one side always move with the middle foot of the other side, and against the other three feet. It is 0 if there is no such pattern.</p>
+        <table>
+            <thead><tr><th>Asked for</th><th>Nerve cord</th><th>Scrambled nerve cord</th><th>Walking policy</th></tr></thead>
+            <tbody>
+                <tr><td>1 cm/s</td><td>1.2 / 6 / 0.13</td><td>1.3 / 6 / 0.32</td><td>1.1 / 8 / 0.26</td></tr>
+                <tr><td>2 cm/s</td><td>2.2 / 9 / 0.73</td><td>2.1 / 9 / 0.72</td><td>2.1 / 12 / 0.60</td></tr>
+                <tr><td>3 cm/s</td><td>3.4 / 9 / 0.67</td><td>3.2 / 9 / 0.76</td><td>3.1 / 17 / 1.11</td></tr>
+                <tr><td>2 cm/s and 2 rad/s to the left</td><td>1.3 rad/s</td><td>2.5 rad/s</td><td>2.0 rad/s</td></tr>
+                <tr><td>2 cm/s and 2 rad/s to the right</td><td>2.3 rad/s</td><td>2.2 rad/s</td><td>2.0 rad/s</td></tr>
+            </tbody>
+        </table>
+        <p><strong>The scrambled nerve cord walks as well as the real one.</strong> It was not slower to learn either: after a sixth of the training, the two were also about equal. So this walk does not show that the fly's wiring is good for walking. With 37,992 fitted numbers and a teacher, many wirings can do it. Leg muscles, leg sensors and a body that steps on the ground are perhaps enough. We trained each wiring one time only, so we cannot tell small differences from chance.</p>
+        <p>We found one difference. In eight runs of five minutes with a swat every 30 s, we put the scrambled fly back on its feet 9 times, in 6 of the runs, and the real one never. The scrambled fly sometimes stays on its side after a hard fall. In a simpler test, a fall on the back, both got up in 299 of 300 trials. The cause can be the wiring, or only the one training run.</p>
+        <p><strong>Differences from a real fly.</strong> With its leg sensors off, our nerve cord stops walking: the fly stands, and no foot steps. A real fly does not need them as much. Sapkal et al. activated DNg100 in flies with no head and little leg feedback, and all six legs stepped in a tripod <a href="#ref-13" class="cite">[13]</a>. So in our model the rhythm goes through the body, and in the fly the nerve cord can make it. The legs also step more slowly than those of the policy, with longer steps. We did not compare the firing of single neurons with recordings, and the fitted numbers are one solution of many.</p>
         <p><strong>Smell</strong> fails too. A real fly turns toward the antenna that smells more, through DNa02 <a href="#ref-14" class="cite">[14]</a>. On FlyWire, odor input usually causes runaway firing across the whole brain or does nothing. DNa02 fires on the fly's left for input to either antenna (<code>tools/intent.py steer</code>).</p>
         <p>We silenced Kenyon cells, excitatory antennal lobe neurons or all neuromodulator neurons, and we weakened all synapses. These changes did not help, and adaptation does not help either. This may be an error in the model, not in the fly.</p>
         <p><strong>The jump</strong> does not reach the muscles. Looming neurons drive the giant fiber, but the giant fiber does not drive the motor neuron of the jump muscle. In the fly that synapse is mostly electrical, and the connectome has chemical synapses only. So a threshold on the firing rate of the giant fiber starts the jump.</p>
@@ -294,8 +319,10 @@
             <li><strong>It smells nothing and sees nothing.</strong> Odor input causes runaway firing in the model (see <a href="#walk">Can it walk by itself?</a>). Visual input from photoreceptors does not reach the looming neurons in this model (<code>tools/vision_reach.py</code>). The fly knows where the sugar is because we tell it.</li>
             <li><strong>The brain does not control the landing.</strong> We looked for a landing command. LPLC4 drives DNp07, but about the same from one eye (67 / 0 Hz) as from two (74 / 74 Hz). That does not pass the test that we set in advance (<code>tools/land.py</code>). So a rule decides.</li>
             <li><strong>Hunger is one number.</strong> The fly has no thirst, sleep, mating, grooming or learning.</li>
-            <li><strong>The fly walks only on flat ground.</strong> What stands on the table is solid, but the walking policy knows only flat ground. So the fly cannot walk on the fruit, and its goals and paths go around these things. It can stand on a flat top, and then it leaves by air.</li>
-            <li><strong>The fly feels its body, but its motor neurons do not move it.</strong> The sensory neurons fire by our rules, not by a model of each sensor. The antennae, the bristles of the body and the eyes send no input.</li>
+            <li><strong>The fly walks only on flat ground.</strong> What stands on the table is solid, but the nerve cord learned on flat ground only. So the fly cannot walk on the fruit, and its goals and paths go around these things. It can stand on a flat top, and then it leaves by air.</li>
+            <li><strong>The motor neurons of the wings do not move the wings.</strong> A trained policy does. The leg motor neurons do move the legs.</li>
+            <li><strong>Two models share the nerve cord.</strong> The spiking model of Shiu et al. runs the whole brain and cord. The leg circuits run a second time, as firing rates, and only this second model moves the legs. The brain sends it two numbers: the speed, from oDN1, and the turn, from the compass.</li>
+            <li><strong>The fly's sensors are simple.</strong> The sensory neurons fire by our rules, not by a model of each sensor. The antennae, the bristles of the body and the eyes send no input.</li>
             <li><strong>A hit does not hurt the fly.</strong> The swatter is solid and knocks the fly down, but the fly has no injury, and the swatter goes through the table and the things on it.</li>
         </ul>
         </section>
@@ -304,7 +331,7 @@
         <h2>Data</h2>
         <p>Connectome: BANC version 888 <a href="#ref-1" class="cite">[1]</a>. Neuron shapes: BANC's skeletons, simplified, for 10,071 of the 162,733 neurons. The model runs all of them. At rest the view shows about 4% of the 10,071. The others appear when they fire. A neuron with no shape here shows as a dot when it fires, for example the right DNp03. Colors only tell neurons apart.</p>
         <p>Body and policies: flybody <a href="#ref-3" class="cite">[3]</a> (model Apache 2.0; weights and wing pattern from <a href="https://doi.org/10.25378/janelia.25309105">doi:10.25378/janelia.25309105</a>, GPL 3). Numbers on FlyWire use its version 783, as Shiu et al. prepared it (CC BY 4.0); the page does not download it.</p>
-        <p>The page downloads about 45 MB. In our test (headless Chrome on an Apple M4 Mac) the page runs at about real time on the table and 0.3× in the air. In the air, the physics runs at 20 kHz with every leg joint free, and the sensory neurons of the wings and halteres make the model fire about 200,000 spikes per second. The clock shows the speed.</p>
+        <p>The page downloads about 45 MB. In our test (headless Chrome on an Apple M4 Mac) the page runs at about 0.8× real time on the table and 0.3× in the air. In the air, the physics runs at 20 kHz with every leg joint free, and the sensory neurons of the wings and halteres make the model fire about 200,000 spikes per second. The clock shows the speed.</p>
         </section>
 
         <section class="room refs-room" id="references">
@@ -332,6 +359,7 @@
             <li id="ref-20">Klapoetke, N. C. et al. Ultra-selective looming detection from radial motion opponency. <em>Nature</em> 551, 237–241 (2017).</li>
             <li id="ref-21">Mamiya, A., Gurung, P. &amp; Tuthill, J. C. Neural coding of leg proprioception in <em>Drosophila</em>. <em>Neuron</em> 100, 636–650 (2018).</li>
             <li id="ref-22">Fayyazuddin, A. &amp; Dickinson, M. H. Haltere afferents provide direct, electrotonic input to a steering motor neuron in the blowfly, <em>Calliphora</em>. <em>J. Neurosci.</em> 16, 5225–5232 (1996).</li>
+            <li id="ref-23">Azevedo, A. et al. Connectomic reconstruction of a female <em>Drosophila</em> ventral nerve cord. <em>Nature</em> 631, 360–368 (2024).</li>
         </ol>
         </section>
     </main>

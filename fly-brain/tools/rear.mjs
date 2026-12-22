@@ -1,7 +1,7 @@
 // The rear-up as the day uses it: walk and turn, slow to a stand, wait, take off. Counts what each takeoff does.
 //   node tools/rear.mjs <full body dir> [trials] [seed]      ESCAPE=1 for the giant fiber's short rear-up; TO='{"angle":30}' and PRE=0.05 try other settings
 import fs from 'node:fs'; import loadMujoco from '@mujoco/mujoco';
-import { Walker, WasmPolicy } from '../walker.js';
+import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs';
 import { Flyer } from '../flyer.js';
 import { Life, TAKEOFF, ESCAPE } from '../life.js';
 const dir = process.argv[2], N = +(process.argv[3] || 40); let seed = +(process.argv[4] || 1); const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
@@ -11,7 +11,7 @@ const m = mujoco.MjModel.from_xml_string(fs.readFileSync(`${dir}/fly.xml`, 'utf8
 const wasm = await WebAssembly.compile(fs.readFileSync('engine.wasm'));
 const load = (p, shape) => { const b = fs.readFileSync(p), e = new WebAssembly.Instance(wasm).exports; return new WasmPolicy(e, new Float32Array(b.buffer, b.byteOffset, b.length / 4), shape); };
 const wm = JSON.parse(fs.readFileSync('policy/walk.json')), fm = JSON.parse(fs.readFileSync('policy/fly.json'));
-const W = new Walker(mujoco, m, d, wm, load('policy/walk.bin')), F = new Flyer(mujoco, m, d, fm, load('policy/fly.bin', [104, 256, 2, 12]));
+const W = legs(mujoco, m, d, wasm), F = new Flyer(mujoco, m, d, fm, load('policy/fly.bin', [104, 256, 2, 12]));
 const L = new Life(mujoco, m, d, W, F, { ...TAKEOFF, ...JSON.parse(process.env.TO || '{}') }); L.rnd = rnd;
 const f = F.freeq, how = { ...(process.env.ESCAPE ? ESCAPE : L.TO) }; if (process.env.PRE) how.pre = +process.env.PRE; if (process.env.TO) Object.assign(how, JSON.parse(process.env.TO));
 const reset = h => { mujoco.mj_resetData(m, d); m.opt.timestep = 2e-4; W.setState(wm.qpos0); for (const q of F.wq) d.qpos[q] = m.qpos_spring[q]; d.qpos[f + 3] = Math.cos(h / 2); d.qpos[f + 4] = d.qpos[f + 5] = 0; d.qpos[f + 6] = Math.sin(h / 2); mujoco.mj_forward(m, d); L.startWalking(); };

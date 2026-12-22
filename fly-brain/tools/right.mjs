@@ -4,7 +4,7 @@
 //   node tools/right.mjs <full body dir> refine <file of JSON lines> <samples> <seed>     searches around the best
 //   node tools/right.mjs <full body dir> test <file with one move> <trials> <seed>
 import fs from 'node:fs'; import loadMujoco from '@mujoco/mujoco';
-import { Walker, WasmPolicy } from '../walker.js'; import { Flyer } from '../flyer.js'; import { Life } from '../life.js';
+import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs'; import { Flyer } from '../flyer.js'; import { Life } from '../life.js';
 const [dir, what, a3, a4, a5] = process.argv.slice(2);
 let seed = +(what === 'search' ? a4 : a5) || 1; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 const mujoco = await loadMujoco(), vfs = new mujoco.MjVFS();
@@ -13,7 +13,7 @@ const m = mujoco.MjModel.from_xml_string(fs.readFileSync(`${dir}/fly.xml`, 'utf8
 const wasm = await WebAssembly.compile(fs.readFileSync('engine.wasm'));
 const load = (p, shape) => { const b = fs.readFileSync(p), e = new WebAssembly.Instance(wasm).exports; return new WasmPolicy(e, new Float32Array(b.buffer, b.byteOffset, b.length / 4), shape); };
 const wm = JSON.parse(fs.readFileSync('policy/walk.json')), fm = JSON.parse(fs.readFileSync('policy/fly.json'));
-const W = new Walker(mujoco, m, d, wm, load('policy/walk.bin')), F = new Flyer(mujoco, m, d, fm, load('policy/fly.bin', [104, 256, 2, 12]));
+const W = legs(mujoco, m, d, wasm), F = new Flyer(mujoco, m, d, fm, load('policy/fly.bin', [104, 256, 2, 12]));
 const L = new Life(mujoco, m, d, W, F), f = F.freeq;
 const { fallen, rightingMove, PHASES } = await import('../righting.js');
 const move = () => ({ phases: Array.from({ length: PHASES }, () => ({ T: 0.02 + 0.13 * rnd(), near: Array.from({ length: 8 }, rnd), far: Array.from({ length: 8 }, rnd), wingNear: [0, 1, 2].map(() => 2 * rnd() - 1), wingFar: [0, 1, 2].map(() => 2 * rnd() - 1), stickNear: rnd() < 0.5, stickFar: rnd() < 0.5 })) });

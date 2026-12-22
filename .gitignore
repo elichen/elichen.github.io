@@ -20,6 +20,8 @@ concept-steering/model/
 /drone-racing/model/policy.json
 /emojimata/8000.weights.h5.json
 /fly-brain/model/banc.gz
+/fly-brain/model/cord.bin
+/fly-brain/model/cord.json
 /fly-brain/model/neurons.json
 /fly-brain/model/skeletons.bin
 /fly-brain/policy/fly.bin

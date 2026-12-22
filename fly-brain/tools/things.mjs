@@ -1,7 +1,7 @@
 // The things on the table are solid. A: put the fly on a flat top. B: send it low and straight at a thing.
 //   node tools/things.mjs <full body dir> [trials per thing] [seed]
 import fs from 'node:fs'; import zlib from 'node:zlib'; import loadMujoco from '@mujoco/mujoco';
-import { Walker, WasmPolicy } from '../walker.js';
+import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs';
 import { Flyer } from '../flyer.js';
 import { Day, isClear, TABLE } from '../day.js';
 import { addThings, THINGS as T, BOUNDS } from '../things.js';
@@ -11,7 +11,7 @@ for (const f of fs.readdirSync(`${dir}/meshes`)) vfs.addBuffer(f, new Uint8Array
 const m = mujoco.MjModel.from_xml_string(addThings(fs.readFileSync(`${dir}/fly.xml`, 'utf8')), vfs), d = new mujoco.MjData(m);
 const wasm = await WebAssembly.compile(fs.readFileSync('engine.wasm')), bytes = zlib.gunzipSync(fs.readFileSync('model/banc.gz')), n = JSON.parse(fs.readFileSync('model/neurons.json'));
 const load = (p, shape) => { const b = fs.readFileSync(p), e = new WebAssembly.Instance(wasm).exports; return new WasmPolicy(e, new Float32Array(b.buffer, b.byteOffset, b.length / 4), shape); };
-const W = new Walker(mujoco, m, d, JSON.parse(fs.readFileSync('policy/walk.json')), load('policy/walk.bin')), F = new Flyer(mujoco, m, d, JSON.parse(fs.readFileSync('policy/fly.json')), load('policy/fly.bin', [104, 256, 2, 12]));
+const W = legs(mujoco, m, d, wasm), F = new Flyer(mujoco, m, d, JSON.parse(fs.readFileSync('policy/fly.json')), load('policy/fly.bin', [104, 256, 2, 12]));
 const b = new WebAssembly.Instance(wasm).exports, p = b.alloc(bytes.length); new Uint8Array(b.memory.buffer, p, bytes.length).set(bytes); b.init(p, bytes.length, seed);
 const D = new Day(mujoco, m, d, W, F, b, n, seed * 7919);
 const f = F.freeq, at = () => F.position();

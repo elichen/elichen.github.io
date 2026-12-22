@@ -1,6 +1,7 @@
 //! fly-brain engine: Shiu et al.'s whole-brain LIF model (`brain`), shared by the page
 //! (as WebAssembly, see `wasm.rs`) and the native check tools in src/bin.
 pub mod brain;
+pub mod cord;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
