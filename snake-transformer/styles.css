@@ -16,6 +16,8 @@ body {
   --line: #303640;
   --panel: #191e26;
   --accent: #bcf886;
+  --food: #f0644f;
+  --lap: #4b8df0;
   margin: 0;
   background: var(--bg);
   color: var(--ink);
@@ -30,10 +32,8 @@ body {
 header .wrap,
 .brand,
 .status,
-.scale,
 .transport,
-.decision,
-.source {
+.scale {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -57,9 +57,8 @@ svg {
 }
 .score,
 p,
-.scale,
-.decision,
-.source {
+li,
+.scale {
   color: var(--sub);
   font-size: 14px;
 }
@@ -70,8 +69,7 @@ strong {
 b,
 small,
 .scale,
-output,
-.probs {
+output {
   font: 500 13px Plex;
 }
 small {
@@ -98,25 +96,19 @@ canvas {
   display: block;
   width: 100%;
   border-radius: 10px;
-  cursor: crosshair;
   outline: 1px solid var(--line);
-}
-canvas.grab {
-  cursor: grab;
-}
-canvas.grabbing {
-  cursor: grabbing;
-  touch-action: none;
-}
-canvas:focus-visible {
-  outline: 2px solid var(--accent);
 }
 output {
   position: absolute;
   background: #fff;
   color: #101724;
+  top: 0;
+  transform: translateX(-50%);
+  z-index: 1;
   padding: 5px 9px;
   border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
   pointer-events: none;
   white-space: nowrap;
   box-shadow: 0 2px 8px #0006;
@@ -124,25 +116,31 @@ output {
 .scale i {
   height: 8px;
   flex: 1;
-  background: linear-gradient(90deg, #172030, #2a62d2, #46dfff);
+  background: linear-gradient(90deg, #172030, #2a62d2 37%, #46dfff);
   border-radius: 5px;
 }
-.source {
-  margin: 14px 0 3px;
-  gap: 5px;
+.scale span {
+  min-width: 142px;
+  text-align: right;
+}
+#lap {
+  width: min(100%, 360px);
+  margin: 10px 0;
+  background: #101724;
+}
+.verdict {
+  margin-top: 12px;
+  min-height: 48px;
+}
+.verdict b {
+  display: block;
+  font: 700 17px Manrope;
 }
 button,
 select {
   font: 700 14px Manrope;
   color: inherit;
   cursor: pointer;
-}
-#follow {
-  color: var(--accent);
-  border: 0;
-  background: none;
-  margin-left: auto;
-  padding: 0;
 }
 .transport {
   margin: 16px 0;
@@ -179,15 +177,61 @@ button:enabled:hover,
 select:enabled:hover {
   outline: 1px solid var(--sub);
 }
-.decision span:first-child {
-  margin-right: auto;
+h2 {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  margin: 26px 0 2px;
 }
-.probs {
-  display: flex;
-  gap: 12px;
+.chart {
+  position: relative;
+  margin-top: 12px;
 }
-.probs .best {
-  color: var(--accent);
+.chart svg {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.chart svg:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.chart text {
+  fill: var(--sub);
+  font: 500 12px Manrope;
+}
+.chart .name {
+  fill: var(--ink);
+}
+.chart .grid {
+  stroke: var(--line);
+}
+.chart path {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.chart path.food {
+  stroke: var(--food);
+}
+.chart path.lap {
+  stroke: var(--lap);
+}
+.chart tspan.food {
+  fill: var(--food);
+}
+.chart tspan.lap {
+  fill: var(--lap);
+}
+.chart .cursor {
+  stroke: var(--sub);
+  stroke-dasharray: 3 3;
+}
+#now line {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+#now circle {
+  fill: var(--accent);
 }
 details {
   border-top: 1px solid var(--line);
@@ -201,11 +245,31 @@ summary {
 details p {
   margin: 12px 0;
 }
-label {
-  display: inline-block;
-  margin: 4px 10px 0 0;
+details h3 {
+  font-size: 16px;
+  margin: 20px 0 0;
+}
+details h3 + p,
+details h3 + ul {
+  margin-top: 4px;
+}
+details ul {
+  padding-left: 18px;
+}
+li {
+  line-height: 1.55;
+  font-weight: 500;
+}
+details li b {
+  font: 700 14px Manrope;
 }
 @media (max-width: 480px) {
+  .scale {
+    font-size: 11px;
+  }
+  .scale span {
+    min-width: 118px;
+  }
   .transport {
     gap: 5px;
   }
@@ -218,22 +282,13 @@ label {
   #play {
     min-width: 72px;
   }
-  .decision {
-    gap: 5px;
-    font-size: 13px;
+  .chart text {
+    font-size: 17px;
   }
   h1 {
     font-size: 21px;
   }
 }
-details input {
-  width: 100%;
-  accent-color: var(--accent);
-}
 details a {
   color: var(--accent);
-}
-details h2 {
-  font-size: 16px;
-  margin-bottom: 0;
 }

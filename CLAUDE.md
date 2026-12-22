@@ -494,3 +494,20 @@ Piano Genie–style discrete-bottleneck autoencoder (Donahue, Simon, & Dieleman,
 node ai-piano/tools/parity.mjs ai-piano/model      # Python<->JS parity + Node latency gate
 node ai-piano/tools/chrome_test.mjs                # Headless Chrome runtime, audio & contour check
 ```
+
+## Snake Transformer (`/snake-transformer/`)
+
+A 4-layer transformer policy (565k parameters, trained in `~/code/perfect_snake/transformer_snake`, checkpoint `p12m_opening_cycle_pressure_v1/cy_5m/final.pt`) plays 20x20 Snake. The page explains its moves with tests on the board, not with attention (rebuilt 2026-12-21).
+
+- **What it learned (101 games, `tools/measure.py`):** a one-way lap (along the walls, comb teeth toward the centre), the same in every game. Moves match the lap from *other* games 26% of the time below 20 cells and 87-90% above 200. Moving the food changes 62% of moves below 20 cells, 19% at 60-120, 0.4% above 360. The length input works as a switch (snakes below 20 cells that are told 360 change 58% of moves).
+- **What it ignores:** body ages (<= 1% of moves), stall timer, position inputs (one-cell shift <= 5%).
+- **What did not hold up, don't put it back:** the attention heatmap (rank correlation with causal effect 0.28, distance to head 0.35); a linear probe for the future route (no better than nearness within 16 moves); "the body steers it": erasing the body changes ~70% of long-snake moves, but that board is unnatural, and a real body from another game at the same spot changes only 2-9%.
+- **The board shows what this move depends on, right now (Eli, 2026-12-21: a user who pauses must be able to make sense of it).** `boardTests` in `app.js` changes one place at a time: food to 8 other cells, each empty cell blocked, each body cell erased with 3 on each side (~405 boards). Brightness = share of the move's lead over the runner-up that is lost; 1 = another move. The map shows only while paused (food first, then nearest to the head; ~0.7 s for the whole board). Static lap arrows and a body colored by reason were tried first and dropped: they read as fixed moves per tile. The lap is now only a figure under "How I know".
+- **Full speed (2026-12-21):** playing runs one board per move, ~650 moves/s at 60 fps (Max, the default); `run()` in `app.js` is the one loop (plays, or tests the board when paused) and `paint()` draws once per frame. In `transformer-agent.js` one workgroup handles one cell and splits its rows over threads: one board 10 ms -> 1.5 ms. The older layout (one thread per cell) was faster per board only in batches of 16-32 (1.0 vs 1.7 ms). Every shader loop is bounded; JS fallback ~0.2 s per board. Clicking the chart jumps into the recorded game in `data/explain.json`.
+
+```bash
+cd snake-transformer
+node tools/parity.mjs            # JS vs PyTorch (tools/ref.json): must print PASS
+node tools/chrome.mjs shot.png   # WebGPU vs PyTorch, all jumps, full map, food drag, speed, end of a game
+# tools/measure.py: header lists the commands that regenerate data/explain.json and the article's numbers
+```

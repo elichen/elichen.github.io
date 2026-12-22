@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-  <link rel="icon" href="data:," /><title>Snake Transformer • Attention explorer</title>
+  <link rel="icon" href="data:," /><title>Snake Transformer • What the snake uses for this move</title>
   <link rel="stylesheet" href="styles.css" />
   <body>
     <header>
@@ -20,30 +20,21 @@
             <circle cx="29" cy="7" r="1.5" /></svg
           >Snake Transformer
         </div>
-        <span class="score">Score <b id="score"></b></span>
+        <span class="score">Score <b id="score">0</b></span>
       </div>
     </header>
     <main class="wrap">
       <div class="status">
-        <h1>Attention heatmap</h1>
+        <h1>What this move depends on</h1>
         <small id="state">Loading model</small>
       </div>
-      <p id="subtitle">Peak attention across all 16 heads from the outlined cell.</p>
+      <p>Pause the game. A cell is bright if a change in that cell makes the snake less sure of its next move.</p>
       <div class="board">
-        <canvas
-          id="board"
-          width="1000"
-          height="1000"
-          tabindex="0"
-          aria-label="Snake attention heatmap. Use arrow keys to inspect a cell, Enter to select it and Escape to follow the head."
-        ></canvas>
+        <canvas id="board" width="1000" height="1000" aria-label="Snake board. Bright cells matter for the next move. Drag the food to test the snake."></canvas>
         <output id="tip" hidden></output>
       </div>
-      <div class="scale">0% <i></i> <span id="peak"></span></div>
-      <div class="source">
-        From <strong id="source"></strong> <button id="follow" hidden>Follow head</button>
-      </div>
-      <p class="hint">Hover for %. Click a cell to see where it looks. Drag food to test.</p>
+      <div class="scale" id="scale">No effect <i></i> Another move <span id="tested"></span></div>
+      <p class="verdict" aria-live="off"><b id="verdict">…</b><span id="test"></span></p>
       <div class="transport">
         <button id="play" disabled>▶ &nbsp;Play</button
         ><button id="back" title="Previous move" aria-label="Previous move">❮</button
@@ -52,78 +43,90 @@
         ><select id="speed" aria-label="Playback speed">
           <option value="1">1 move/s</option>
           <option value="4">4 moves/s</option>
-          <option value="12" selected>12 moves/s</option>
+          <option value="12">12 moves/s</option>
           <option value="24">24 moves/s</option>
           <option value="60">60 moves/s</option>
-          <option value="180">Max</option>
+          <option value="Infinity" selected>Max</option>
         </select>
       </div>
 
-      <div class="decision">
-        <span>Step <b id="move"></b></span>
-        <span class="probs" id="probs" aria-label="Next move probabilities">…</span>
-      </div>
+      <section>
+        <h2>A short snake goes for the food. A long one follows its lap.</h2>
+        <p>Long snakes go around the board almost the same way in every game. Click the chart to jump to a length.</p>
+        <div class="chart">
+          <svg id="chart" viewBox="0 0 630 240" role="slider" tabindex="0" aria-label="Snake length" aria-valuemin="3" aria-valuemax="397"></svg>
+          <output id="chart-tip" hidden></output>
+        </div>
+      </section>
+
       <details>
-        <summary>Advanced</summary>
-        <p>Inspect all 16 heads at once (per-cell peak) or isolate a single layer and head.</p>
-        <label
-          >Layer
-          <select id="layer">
-            <option value="all" selected>All (peak)</option>
-            <option value="0">1</option>
-            <option value="1">2</option>
-            <option value="2">3</option>
-            <option value="3">4</option>
-          </select></label
-        >
-        <label
-          >Attention head
-          <select id="head" disabled>
-            <option value="peak" selected>Peak</option>
-            <option value="avg">Average</option>
-            <option value="0">1</option>
-            <option value="1">2</option>
-            <option value="2">3</option>
-            <option value="3">4</option>
-          </select></label
-        >
-        <p id="stats"></p>
-        <label>Move history <input type="range" min="0" max="0" value="0" id="history" /></label>
-        <p>Space to pause or play. Use the left and right arrows to step through moves.</p>
+        <summary>How I know</summary>
         <article>
-          <h2>What the snake sees</h2>
+          <h3>The bright cells</h3>
+          <p>The page changes the board in one place, runs the network again and compares. It makes these changes:</p>
+          <ul>
+            <li><b>Empty cell.</b> The page blocks it.</li>
+            <li><b>Body cell.</b> The page erases it, with three body cells on each side.</li>
+            <li><b>Food.</b> The page puts the food in 8 other cells and takes the average.</li>
+          </ul>
           <p>
-            Each of the 400 cells carries 11 observable inputs (<code>obs_version=2</code>) &mdash; head,
-            occupancy, food, board fill, normalized row and column, both offsets from the head, tail, vacate
-            rank and the fraction of the stall timer used.
+            The brightness is the part of the lead that the move loses. The lead is the difference between the scores of
+            the best move and the second-best move. At full brightness, the snake picks another move. A change that makes
+            the snake more sure stays dark.
           </p>
           <p>
-            Rank runs from 1 at the tail to the snake&rsquo;s length at the head. The model receives rank
-            divided by 400.
+            The page tests the food first, then the cells nearest to the head. The tests run only while the game is paused.
+            It changes one place at a time, so it can miss cells that do the same job as each other.
           </p>
         </article>
         <article>
-          <h2>How it chooses</h2>
+          <h3>The lap</h3>
+          <canvas id="lap" width="600" height="600" aria-label="The most common way out of each cell"></canvas>
           <p>
-            Four layers with 128 dimensions and four attention heads each use axial 2D RoPE to encode rows and
-            columns. The policy combines the head cell with the board average and picks the most probable move
-            without search, BFS or action masking.
-          </p>
-          <p>
-            Flood-fill and tail reachability were auxiliary training losses. Both prediction heads were
-            removed for export, leaving 564,995 actor parameters in about 1.1&nbsp;MB of FP16 weights.
+            I recorded 101 games. Each arrow shows the most common way that a snake of 200 to 360 cells leaves that cell.
+            A bright arrow is a more consistent one. The lap from one half of the games predicts 87–90% of a long snake’s
+            moves in the other half. It is a habit, not a rule: the network reads the whole board again for each move.
           </p>
         </article>
         <article>
-          <h2>How it scored</h2>
+          <h3>What it uses over a whole game</h3>
+          <ul>
+            <li>
+              <b>Food.</b> I took pairs of boards from different games, with the head in the same cell but different moves.
+              Below 20 cells, swapping only the food also swapped the move in 86% of the pairs.
+            </li>
+            <li>
+              <b>Its length.</b> A snake shorter than 20 cells changes 58% of its moves if the length input says 360.
+            </li>
+            <li>
+              <b>Its own body.</b> If I erase the body of a snake longer than 200 cells, about 70% of its moves change. The
+              network never meets such a board in a game, so this is weaker evidence.
+            </li>
+          </ul>
+        </article>
+        <article>
+          <h3>What it ignores</h3>
           <p>
-            The policy filled the board in 982 of 1,000 unseen games. It averaged 395.2 out of 397 food items
-            and 40.9 steps per item. It won all 200 development games.
+            The network receives the age of each body cell, which tells it when that cell will become free. Shuffling the
+            ages changes at most 1% of moves. Setting the stall timer to zero also changes about 1% or less. Shifting its
+            position inputs by one cell changes 5% or less.
           </p>
+        </article>
+        <article>
+          <h3>Why there is no attention map</h3>
           <p>
-            The live episode counters track this browser session. Pinning a cell changes the attention
-            visualization without changing the policy&rsquo;s decision.
+            This page used to show attention. I changed each cell of 84 boards and measured the effect on the move. The
+            attention map matched that effect worse (rank correlation 0.28) than the distance to the head did (0.35).
           </p>
+        </article>
+        <article>
+          <h3>The network</h3>
+          <p>
+            Four transformer layers read the 400 cells and choose left, straight or right, with no search and no list of
+            legal moves. It has 564,995 parameters and learned by reinforcement learning from its own games. It filled the
+            board in 982 of 1,000 unseen games.
+          </p>
+          <p id="stats"></p>
         </article>
         <p><a href="../index.html">← elichen.github.io</a></p>
       </details>

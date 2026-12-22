@@ -1,13 +1,9 @@
 /**
- * Snake Transformer browser inference engine (WebGPU compute + pure JS Float32 fallback).
+ * Snake Transformer in the browser: WebGPU (batched) with a pure-JS fallback.
  *
- * Matches `perfect_snake/transformer_snake/model.py` (`SnakeTransformerPolicy`):
- *   - 400 tokens (rotated 20x20 board facing "up", 8 pure per-cell features)
- *   - Axial 2D RoPE (or learned 2D relative bias / abs2d)
- *   - Pre-LN Transformer blocks with exact GELU MLP
- *   - Readout: concat([head_token, mean_pool]) -> 2-layer Actor MLP -> 3 relative action logits
- *   - Exposes exact per-layer, per-head attention over all 400 cells for ANY queried cell
- *     (defaulting to the snake's head), mapped cleanly back to unrotated board coordinates.
+ * Matches `perfect_snake/transformer_snake/model.py` for the shipped checkpoint: 400 cell tokens with 11
+ * features each on a board turned so the head faces up, axial 2D RoPE, four pre-LN blocks, then
+ * concat([head token, mean token]) -> MLP -> left / straight / right.
  */
 
 function float16ToFloat32(h) {
@@ -43,6 +39,8 @@ function rotCoord(n, dir, r, c) {
     return [c, n - 1 - r];
 }
 
+const MAX_BOARDS = 8; // boards per GPU batch; more is not faster per board
+
 class SnakeTransformerAgent {
     constructor() {
         this.meta = null;
@@ -54,7 +52,6 @@ class SnakeTransformerAgent {
         // Precomputed positional caches
         this.ropeCos = null;
         this.ropeSin = null;
-        this.relIndex = null;
         this.boardRNorm = null;
         this.boardCNorm = null;
 
@@ -117,8 +114,8 @@ class SnakeTransformerAgent {
         const H = this.cfg.n_heads;
         const Dh = D / H;
         const M = D * this.cfg.mlp_ratio;
-        this.obsVersion = this.cfg.obs_version || 1;
-        this.inFeatures = this.obsVersion >= 2 ? 11 : 8;
+        if (this.cfg.pos_enc !== 'rope' || this.cfg.obs_version !== 2) throw new Error('Unsupported model config');
+        this.inFeatures = 11;
 
         this.boardRNorm = new Float32Array(N);
         this.boardCNorm = new Float32Array(N);
@@ -131,7 +128,7 @@ class SnakeTransformerAgent {
             }
         }
 
-        if (this.cfg.pos_enc === 'rope') {
+        {
             const half = Dh / 2;
             const quarter = half / 2;
             const base = this.cfg.rope_base || 100.0;
@@ -155,16 +152,6 @@ class SnakeTransformerAgent {
                     }
                 }
             }
-        } else if (this.cfg.pos_enc === 'relbias') {
-            const span = 2 * n - 1;
-            this.relIndex = new Int32Array(N * N);
-            for (let i = 0; i < N; i++) {
-                const ri = (i / n) | 0, ci = i % n;
-                for (let j = 0; j < N; j++) {
-                    const rj = (j / n) | 0, cj = j % n;
-                    this.relIndex[i * N + j] = (ri - rj + n - 1) * span + (ci - cj + n - 1);
-                }
-            }
         }
 
         this.scratch = {
@@ -180,52 +167,29 @@ class SnakeTransformerAgent {
             pooled: new Float32Array(2 * D),
             actorHid: new Float32Array(D),
             logits: new Float32Array(3),
-            queryAttn: Array.from({ length: this.cfg.n_layers }, () =>
-                Array.from({ length: H }, () => new Float32Array(N))
-            ),
         };
     }
 
     /**
-     * Build rotated board encoding (obs_version 1: Uint8Array; obs_version 2: Int16Array + stallFrac).
-     * snake: array of {x, y} (col, row), head at index 0, tail at length - 1.
-     * dir: 0=up, 1=right, 2=down, 3=left.
-     * food: {x, y} or null.
+     * Board in the network's frame. snake: [{x, y}], head first. dir: 0 up, 1 right, 2 down, 3 left.
+     * Codes: -1 food, 0 empty, 1 (tail) .. length (head).
      */
     encodeBoard(snake, dir, food, stepsSinceFood = 0) {
         const n = this.cfg.board_size;
         const N = n * n;
-        if (this.obsVersion >= 2) {
-            const board = new Int16Array(N);
-            if (food && snake.length < N) {
-                const [fr, fc] = rotCoord(n, dir, food.y, food.x);
-                board[fr * n + fc] = -1;
-            }
-            const L = snake.length;
-            for (let i = 0; i < L; i++) {
-                const [rr, cc] = rotCoord(n, dir, snake[i].y, snake[i].x);
-                board[rr * n + cc] = L - i; // tail (i=L-1) => 1, head (i=0) => L
-            }
-            const [hr, hc] = rotCoord(n, dir, snake[0].y, snake[0].x);
-            const headIdx = hr * n + hc;
-            const lim = Math.max(80 + 4 * L, 2 * N);
-            const stallFrac = stepsSinceFood / (lim + 1);
-            return { board, headIdx, length: L, stallFrac };
-        }
-
-        const board = new Uint8Array(N);
-        for (let i = 1; i < snake.length; i++) {
-            const [rr, cc] = rotCoord(n, dir, snake[i].y, snake[i].x);
-            board[rr * n + cc] = 1;
-        }
-        if (food && snake.length < N) {
+        const L = snake.length;
+        const board = new Int16Array(N);
+        if (food && L < N) {
             const [fr, fc] = rotCoord(n, dir, food.y, food.x);
-            board[fr * n + fc] = 3;
+            board[fr * n + fc] = -1;
+        }
+        for (let i = 0; i < L; i++) {
+            const [rr, cc] = rotCoord(n, dir, snake[i].y, snake[i].x);
+            board[rr * n + cc] = L - i;
         }
         const [hr, hc] = rotCoord(n, dir, snake[0].y, snake[0].x);
-        const headIdx = hr * n + hc;
-        board[headIdx] = 2;
-        return { board, headIdx, length: snake.length, stallFrac: 0.0 };
+        const stallFrac = stepsSinceFood / (Math.max(80 + 4 * L, 2 * N) + 1);
+        return { board, headIdx: hr * n + hc, length: L, stallFrac };
     }
 
     _buildFeaturesInto(board, headIdx, length, outFeats, stallFrac = 0.0) {
@@ -238,48 +202,27 @@ class SnakeTransformerAgent {
         const bR = this.boardRNorm;
         const bC = this.boardCNorm;
 
-        if (this.obsVersion >= 2) {
-            for (let i = 0; i < N; i++) {
-                const code = board[i];
-                const r = (i / n) | 0;
-                const c = i % n;
-                const o = i * 11;
-                outFeats[o + 0] = code === length ? 1.0 : 0.0;
-                outFeats[o + 1] = code > 0 ? 1.0 : 0.0;
-                outFeats[o + 2] = code === -1 ? 1.0 : 0.0;
-                outFeats[o + 3] = fill;
-                outFeats[o + 4] = bR[i];
-                outFeats[o + 5] = bC[i];
-                outFeats[o + 6] = (r - hr) / denom;
-                outFeats[o + 7] = (c - hc) / denom;
-                outFeats[o + 8] = code === 1 ? 1.0 : 0.0;
-                outFeats[o + 9] = code > 0 ? (code / N) : 0.0;
-                outFeats[o + 10] = stallFrac;
-            }
-            return;
-        }
-
         for (let i = 0; i < N; i++) {
             const code = board[i];
             const r = (i / n) | 0;
             const c = i % n;
-            const o = i * 8;
-            outFeats[o + 0] = code === 2 ? 1.0 : 0.0;
-            outFeats[o + 1] = (code === 1 || code === 2) ? 1.0 : 0.0;
-            outFeats[o + 2] = code === 3 ? 1.0 : 0.0;
+            const o = i * 11;
+            outFeats[o + 0] = code === length ? 1.0 : 0.0;
+            outFeats[o + 1] = code > 0 ? 1.0 : 0.0;
+            outFeats[o + 2] = code === -1 ? 1.0 : 0.0;
             outFeats[o + 3] = fill;
             outFeats[o + 4] = bR[i];
             outFeats[o + 5] = bC[i];
             outFeats[o + 6] = (r - hr) / denom;
             outFeats[o + 7] = (c - hc) / denom;
+            outFeats[o + 8] = code === 1 ? 1.0 : 0.0;
+            outFeats[o + 9] = code > 0 ? code / N : 0.0;
+            outFeats[o + 10] = stallFrac;
         }
     }
 
-    /**
-     * Synchronous pure-JS Float32 forward pass.
-     * queryTokenIdx: rotated token index whose attention row to record (defaults to headIdx).
-     */
-    forwardJS(board, headIdx, length, queryTokenIdx = headIdx, stallFrac = 0.0) {
+    /** One board on the CPU. Returns the three logits. */
+    forwardJS(board, headIdx, length, stallFrac = 0.0) {
         const n = this.cfg.board_size;
         const N = n * n;
         const D = this.cfg.d_model;
@@ -304,16 +247,6 @@ class SnakeTransformerAgent {
                 let sum = ipB[d];
                 for (let k = 0; k < F; k++) sum += ipW[wo + k] * s.feats[fo + k];
                 s.x[xo + d] = sum;
-            }
-        }
-
-        if (this.cfg.pos_enc === 'abs2d') {
-            const rEmb = w['row_embed.weight'];
-            const cEmb = w['col_embed.weight'];
-            for (let i = 0; i < N; i++) {
-                const r = (i / n) | 0, c = i % n;
-                const xo = i * D, ro = r * D, co = c * D;
-                for (let d = 0; d < D; d++) s.x[xo + d] += rEmb[ro + d] + cEmb[co + d];
             }
         }
 
@@ -353,7 +286,7 @@ class SnakeTransformerAgent {
             }
 
             // 3. Axial 2D RoPE on Q and K
-            if (this.cfg.pos_enc === 'rope') {
+            {
                 const cos = this.ropeCos;
                 const sin = this.ropeSin;
                 for (let h = 0; h < H; h++) {
@@ -375,12 +308,8 @@ class SnakeTransformerAgent {
             }
 
             // 4. Full bidirectional attention over N=400 tokens
-            const relBias = this.cfg.pos_enc === 'relbias' ? w[pfx + 'rel_bias_table'] : null;
-            const span2 = (2 * n - 1) * (2 * n - 1);
             for (let h = 0; h < H; h++) {
                 const hOff = h * N * Dh;
-                const rbOff = h * span2;
-                const qAttnRow = s.queryAttn[layer][h];
                 for (let i = 0; i < N; i++) {
                     const qiOff = hOff + i * Dh;
                     let maxS = -Infinity;
@@ -393,8 +322,7 @@ class SnakeTransformerAgent {
                                 + s.q[qiOff + d + 2] * s.k[kjOff + d + 2]
                                 + s.q[qiOff + d + 3] * s.k[kjOff + d + 3];
                         }
-                        let sc = dot * invScale;
-                        if (relBias) sc += relBias[rbOff + this.relIndex[i * N + j]];
+                        const sc = dot * invScale;
                         s.scores[j] = sc;
                         if (sc > maxS) maxS = sc;
                     }
@@ -406,7 +334,6 @@ class SnakeTransformerAgent {
                     }
                     const invSum = 1.0 / sumExp;
                     for (let j = 0; j < N; j++) s.scores[j] *= invSum;
-                    if (i === queryTokenIdx) qAttnRow.set(s.scores);
 
                     const outOff = i * D + h * Dh;
                     for (let d = 0; d < Dh; d++) s.attnOut[outOff + d] = 0.0;
@@ -501,15 +428,7 @@ class SnakeTransformerAgent {
             s.logits[a] = sum;
         }
 
-        let best = 0;
-        if (s.logits[1] > s.logits[best]) best = 1;
-        if (s.logits[2] > s.logits[best]) best = 2;
-
-        return {
-            logits: new Float32Array(s.logits),
-            action: best,
-            queryAttn: s.queryAttn, // [L][H] Float32Array(N) in rotated frame
-        };
+        return new Float32Array(s.logits);
     }
 
     _layerNormRows(inp, out, N, D, gamma, beta) {
@@ -531,526 +450,232 @@ class SnakeTransformerAgent {
         }
     }
 
-    // ==================== WebGPU Compute Backend ====================
-
+    // WebGPU: all boards of one call go through the network together. Every loop below has a fixed bound.
+    // One workgroup handles one cell (or one cell and head) and splits its rows over the threads: with
+    // one long thread per cell, a single board took as long as eight.
     async _initWebGPU() {
-        if (this.cfg.pos_enc !== 'rope') {
-            throw new Error(`WebGPU backend currently supports pos_enc='rope' (got ${this.cfg.pos_enc})`);
-        }
         const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         device.pushErrorScope('validation');
 
-        const n = this.cfg.board_size;
-        const N = n * n;
-        const D = this.cfg.d_model;
-        const H = this.cfg.n_heads;
-        const Dh = D / H;
-        const M = D * this.cfg.mlp_ratio;
-        const L = this.cfg.n_layers;
-        const half = Dh / 2;
-
-        const makeBuf = (arr, usage) => {
-            const b = device.createBuffer({
-                size: Math.max(16, ((arr.byteLength + 3) & ~3)),
-                usage: usage | GPUBufferUsage.COPY_DST,
-            });
-            device.queue.writeBuffer(b, 0, arr);
+        const N = this.cfg.board_size ** 2, D = this.cfg.d_model, H = this.cfg.n_heads, Dh = D / H;
+        const M = D * this.cfg.mlp_ratio, F = this.inFeatures, w = this.weights, B = MAX_BOARDS;
+        const S = GPUBufferUsage.STORAGE, DST = GPUBufferUsage.COPY_DST;
+        const empty = (floats, usage = S) => device.createBuffer({ size: floats * 4, usage });
+        const pack = (...arrays) => {
+            const out = new Float32Array(arrays.reduce((n, a) => n + a.length, 0));
+            let off = 0;
+            for (const a of arrays) { out.set(a, off); off += a.length; }
+            const b = empty(out.length, S | DST);
+            device.queue.writeBuffer(b, 0, out);
             return b;
         };
-        const makeEmpty = (nFloats, usage) => device.createBuffer({
-            size: Math.max(16, nFloats * 4),
-            usage,
-        });
 
-        const S = GPUBufferUsage.STORAGE;
-        const R = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
-        const U = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
+        const rope = new Float32Array(N * Dh); // cos, sin, cos, sin: one vec4 per two rotated pairs
+        for (let i = 0; i < N * Dh / 2; i++) { rope[2 * i] = this.ropeCos[i]; rope[2 * i + 1] = this.ropeSin[i]; }
 
-        // Pack static weights
-        const w = this.weights;
-        const F = this.inFeatures;
-        const bufFeats = makeEmpty(N * F, S | GPUBufferUsage.COPY_DST);
-        const bufParams = device.createBuffer({ size: 16, usage: U }); // [headIdx, queryIdx, 0, 0]
-        const bufX = makeEmpty(N * D, S);
-        const bufXNorm = makeEmpty(N * D, S);
-        const bufQ = makeEmpty(H * N * Dh, S);
-        const bufK = makeEmpty(H * N * Dh, S);
-        const bufV = makeEmpty(H * N * Dh, S);
-        const bufAttnOut = makeEmpty(N * D, S);
-        const bufLogits = makeEmpty(3, R);
-        const bufQueryAttn = makeEmpty(L * H * N, R);
-        const bufReadLogits = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-        const bufReadAttn = device.createBuffer({ size: L * H * N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-
-        const concatF32 = (...arrs) => {
-            const total = arrs.reduce((s, a) => s + a.length, 0);
-            const out = new Float32Array(total);
-            let off = 0;
-            for (const a of arrs) { out.set(a, off); off += a.length; }
-            return out;
-        };
-
-        const bufRopePack = makeBuf(concatF32(this.ropeCos, this.ropeSin), S);
-        const bufIpW = makeBuf(w['input_proj.weight'], S);
-        const bufIpB = makeBuf(w['input_proj.bias'], S);
-        const bufFinLnW = makeBuf(w['final_ln.weight'], S);
-        const bufFinLnB = makeBuf(w['final_ln.bias'], S);
-        const bufA1W = makeBuf(w['actor_fc1.weight'], S);
-        const bufA1B = makeBuf(w['actor_fc1.bias'], S);
-        const bufA2W = makeBuf(w['actor_fc2.weight'], S);
-        const bufA2B = makeBuf(w['actor_fc2.bias'], S);
-
-        const layerBufs = [];
-        for (let l = 0; l < L; l++) {
-            const p = `blocks.${l}.`;
-            layerBufs.push({
-                qkvPack: makeBuf(concatF32(
-                    w[p + 'ln1.weight'], w[p + 'ln1.bias'],
-                    w[p + 'qkv.weight'], w[p + 'qkv.bias'],
-                ), S),
-                mlpPack: makeBuf(concatF32(
-                    w[p + 'proj.weight'], w[p + 'proj.bias'],
-                    w[p + 'ln2.weight'], w[p + 'ln2.bias'],
-                    w[p + 'fc1.weight'], w[p + 'fc1.bias'],
-                    w[p + 'fc2.weight'], w[p + 'fc2.bias'],
-                ), S),
-                layerUniform: makeBuf(new Uint32Array([l, 0, 0, 0]), GPUBufferUsage.UNIFORM),
-            });
-        }
-
-        const commonWGSL = `
-const N: u32 = ${N}u;
-const F_IN: u32 = ${F}u;
-const D: u32 = ${D}u;
-const H: u32 = ${H}u;
-const DH: u32 = ${Dh}u;
-const HALF_DH: u32 = ${half}u;
-const M: u32 = ${M}u;
-const INV_SCALE: f32 = ${(1.0 / Math.sqrt(Dh)).toFixed(8)};
-
-fn erf_approx(x: f32) -> f32 {
-    let s = select(1.0, -1.0, x < 0.0);
+        const common = `
+const N = ${N}u; const F = ${F}u; const D = ${D}u; const D4 = ${D / 4}u; const H = ${H}u; const DH4 = ${Dh / 4}u; const M4 = ${M / 4}u;
+struct Params { boards: u32, a: u32, b: u32, c: u32, head: array<vec4<u32>, ${Math.ceil(B / 4)}> };
+fn erf4(x: vec4<f32>) -> vec4<f32> {
     let ax = abs(x);
     let t = 1.0 / (1.0 + 0.3275911 * ax);
     let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax);
-    return s * y;
+    return sign(x) * y;
 }
-fn gelu(x: f32) -> f32 {
-    return 0.5 * x * (1.0 + erf_approx(x * 0.7071067811865475));
-}
+fn gelu(x: vec4<f32>) -> vec4<f32> { return 0.5 * x * (1.0 + erf4(x * 0.7071067811865475)); }
 `;
-
-        const mkPipe = (code) => device.createComputePipeline({
+        const norm = (x, W, off, out) => `
+    { var mean = 0.0; for (var d = 0u; d < D4; d++) { mean += dot(${x}[d], vec4(1.0)); } mean /= f32(D);
+    var vr = 0.0; for (var d = 0u; d < D4; d++) { let e = ${x}[d] - mean; vr += dot(e, e); }
+    ${out}[t] = (${x}[t] - mean) * inverseSqrt(vr / f32(D) + 1e-5) * ${W}[${off}u + t] + ${W}[${off}u + D4 + t]; }`;
+        const pipe = (code) => device.createComputePipeline({
             layout: 'auto',
-            compute: { module: device.createShaderModule({ code: commonWGSL + code }), entryPoint: 'main' },
+            compute: { module: device.createShaderModule({ code: common + code }), entryPoint: 'main' },
         });
+        const P = '@group(0) @binding(0) var<uniform> P: Params;';
+        const buf = (i, name, type = 'vec4<f32>', mode = 'read') => `@group(0) @binding(${i}) var<storage, ${mode}> ${name}: array<${type}>;`;
 
-        // 1. Input projection (400 threads)
-        const pipeInput = mkPipe(`
-@group(0) @binding(0) var<storage, read> feats: array<f32>;
-@group(0) @binding(1) var<storage, read> W: array<f32>;
-@group(0) @binding(2) var<storage, read> B: array<f32>;
-@group(0) @binding(3) var<storage, read_write> X: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= N) { return; }
-    let fo = i * F_IN;
-    let xo = i * D;
-    for (var d: u32 = 0u; d < D; d++) {
-        let wo = d * F_IN;
-        var sum = B[d];
-        for (var k: u32 = 0u; k < F_IN; k++) { sum += W[wo + k] * feats[fo + k]; }
-        X[xo + d] = sum;
+        const pipeInput = pipe(`${P} ${buf(1, 'feats', 'f32')} ${buf(2, 'W', 'f32')} ${buf(3, 'X', 'f32', 'read_write')}
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x; if (i >= P.boards * N) { return; }
+    for (var d = 0u; d < D; d++) {
+        var sum = W[D * F + d];
+        for (var k = 0u; k < F; k++) { sum += W[d * F + k] * feats[i * F + k]; }
+        X[i * D + d] = sum;
     }
+}`);
+        // W: ln1 weight, ln1 bias, qkv weight, qkv bias (in vec4s)
+        const pipeQkv = pipe(`${buf(1, 'X')} ${buf(2, 'W')} ${buf(3, 'rope')} ${buf(4, 'Q', 'vec4<f32>', 'read_write')} ${buf(5, 'K', 'vec4<f32>', 'read_write')} ${buf(6, 'V', 'vec4<f32>', 'read_write')}
+var<workgroup> x: array<vec4<f32>, D4>;
+var<workgroup> xn: array<vec4<f32>, D4>;
+fn row(r: u32) -> f32 { var s = 0.0; for (var d = 0u; d < D4; d++) { s += dot(W[2u * D4 + r * D4 + d], xn[d]); } return s; }
+fn rows(r: u32) -> vec4<f32> { return vec4(row(r), row(r + 1u), row(r + 2u), row(r + 3u)) + W[2u * D4 + 3u * D * D4 + r / 4u]; }
+fn turn(v: vec4<f32>, r: vec4<f32>) -> vec4<f32> {
+    return vec4(v.x * r.x - v.y * r.y, v.x * r.y + v.y * r.x, v.z * r.z - v.w * r.w, v.z * r.w + v.w * r.z);
 }
-`);
-
-        // 2. LN1 + QKV + Axial 2D RoPE (400 threads, 6 storage bindings)
-        const offLn1B = D;
-        const offQkvW = 2 * D;
-        const offQkvB = 2 * D + 3 * D * D;
-        const offRopeSin = N * half;
-        const pipeQkv = mkPipe(`
-@group(0) @binding(0) var<storage, read> X: array<f32>;
-@group(0) @binding(1) var<storage, read> W: array<f32>;
-@group(0) @binding(2) var<storage, read> rope: array<f32>;
-@group(0) @binding(3) var<storage, read_write> Q: array<f32>;
-@group(0) @binding(4) var<storage, read_write> K: array<f32>;
-@group(0) @binding(5) var<storage, read_write> V: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= N) { return; }
-    let xo = i * D;
-    var mean: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { mean += X[xo + d]; }
-    mean /= f32(D);
-    var vr: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { let diff = X[xo + d] - mean; vr += diff * diff; }
-    let invStd = inverseSqrt(vr / f32(D) + 1e-5);
-    var xn: array<f32, ${D}>;
-    for (var d: u32 = 0u; d < D; d++) { xn[d] = (X[xo + d] - mean) * invStd * W[d] + W[${offLn1B}u + d]; }
-
-    let ro = i * HALF_DH;
-    for (var h: u32 = 0u; h < H; h++) {
-        let dstOff = (h * N + i) * DH;
-        for (var p: u32 = 0u; p < HALF_DH; p++) {
-            let k0 = 2u * p;
-            let k1 = k0 + 1u;
-            let qRow0 = h * DH + k0;
-            let qRow1 = h * DH + k1;
-            let kRow0 = D + qRow0;
-            let kRow1 = D + qRow1;
-            let vRow0 = 2u * D + qRow0;
-            let vRow1 = 2u * D + qRow1;
-
-            var sq0 = W[${offQkvB}u + qRow0]; var sq1 = W[${offQkvB}u + qRow1];
-            var sk0 = W[${offQkvB}u + kRow0]; var sk1 = W[${offQkvB}u + kRow1];
-            var sv0 = W[${offQkvB}u + vRow0]; var sv1 = W[${offQkvB}u + vRow1];
-            let wq0 = ${offQkvW}u + qRow0 * D; let wq1 = ${offQkvW}u + qRow1 * D;
-            let wk0 = ${offQkvW}u + kRow0 * D; let wk1 = ${offQkvW}u + kRow1 * D;
-            let wv0 = ${offQkvW}u + vRow0 * D; let wv1 = ${offQkvW}u + vRow1 * D;
-            for (var d: u32 = 0u; d < D; d++) {
-                let xv = xn[d];
-                sq0 += W[wq0 + d] * xv; sq1 += W[wq1 + d] * xv;
-                sk0 += W[wk0 + d] * xv; sk1 += W[wk1 + d] * xv;
-                sv0 += W[wv0 + d] * xv; sv1 += W[wv1 + d] * xv;
-            }
-            let c = rope[ro + p];
-            let s = rope[${offRopeSin}u + ro + p];
-            Q[dstOff + k0] = sq0 * c - sq1 * s;
-            Q[dstOff + k1] = sq0 * s + sq1 * c;
-            K[dstOff + k0] = sk0 * c - sk1 * s;
-            K[dstOff + k1] = sk0 * s + sk1 * c;
-            V[dstOff + k0] = sv0;
-            V[dstOff + k1] = sv1;
-        }
+@compute @workgroup_size(D4) fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = w.x;
+    x[t] = X[i * D4 + t];
+    workgroupBarrier();
+    ${norm('x', 'W', 0, 'xn')}
+    workgroupBarrier();
+    let cell = i % N; let h = t / DH4; let k = t % DH4; let r = t * 4u; let c = rope[cell * DH4 + k];
+    let o = (((i / N) * H + h) * N + cell) * DH4 + k;
+    Q[o] = turn(rows(r), c); K[o] = turn(rows(D + r), c); V[o] = rows(2u * D + r);
+}`);
+        const pipeAttn = pipe(`${buf(1, 'Q')} ${buf(2, 'K')} ${buf(3, 'V')} ${buf(4, 'O', 'vec4<f32>', 'read_write')}
+const T = 40u; const PER = ${N / 40}u; // threads, and keys per thread
+var<workgroup> score: array<f32, N>;
+var<workgroup> tops: array<f32, T>;
+var<workgroup> sums: array<f32, T>;
+var<workgroup> parts: array<array<vec4<f32>, DH4>, T>;
+@compute @workgroup_size(T) fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = w.x;
+    let cell = i % N; let h = (i / N) % H; let board = i / (N * H); let base = (board * H + h) * N * DH4;
+    var top = -1e30;
+    for (var j = t * PER; j < (t + 1u) * PER; j++) {
+        var s = 0.0; for (var k = 0u; k < DH4; k++) { s += dot(Q[base + cell * DH4 + k], K[base + j * DH4 + k]); }
+        s *= ${(1 / Math.sqrt(Dh)).toFixed(9)}; score[j] = s; top = max(top, s);
     }
-}
-`);
-
-        // 3. Full bidirectional attention (H * N = 1200 threads)
-        const pipeAttn = mkPipe(`
-struct Params { headIdx: u32, queryIdx: u32, p2: u32, p3: u32 };
-struct LayerU { layer: u32, p1: u32, p2: u32, p3: u32 };
-@group(0) @binding(0) var<storage, read> Q: array<f32>;
-@group(0) @binding(1) var<storage, read> K: array<f32>;
-@group(0) @binding(2) var<storage, read> V: array<f32>;
-@group(0) @binding(3) var<uniform> params: Params;
-@group(0) @binding(4) var<uniform> layerU: LayerU;
-@group(0) @binding(5) var<storage, read_write> attnOut: array<f32>;
-@group(0) @binding(6) var<storage, read_write> queryAttn: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
-    if (idx >= H * N) { return; }
-    let h = idx / N;
-    let i = idx % N;
-    let hOff = h * N * DH;
-    let qiOff = hOff + i * DH;
-
-    var qv: array<f32, ${Dh}>;
-    for (var d: u32 = 0u; d < DH; d++) { qv[d] = Q[qiOff + d]; }
-
-    var maxS: f32 = -1e30;
-    for (var j: u32 = 0u; j < N; j++) {
-        let kjOff = hOff + j * DH;
-        var dot: f32 = 0.0;
-        for (var d: u32 = 0u; d < DH; d++) { dot += qv[d] * K[kjOff + d]; }
-        let sc = dot * INV_SCALE;
-        if (sc > maxS) { maxS = sc; }
+    tops[t] = top;
+    workgroupBarrier();
+    for (var u = 0u; u < T; u++) { top = max(top, tops[u]); }
+    var sum = 0.0; var acc: array<vec4<f32>, DH4>;
+    for (var j = t * PER; j < (t + 1u) * PER; j++) {
+        let e = exp(score[j] - top); sum += e;
+        for (var k = 0u; k < DH4; k++) { acc[k] += e * V[base + j * DH4 + k]; }
     }
-
-    var sumExp: f32 = 0.0;
-    var acc: array<f32, ${Dh}>;
-    for (var d: u32 = 0u; d < DH; d++) { acc[d] = 0.0; }
-
-    let saveAttn = (i == params.queryIdx);
-    let qaBase = (layerU.layer * H + h) * N;
-
-    for (var j: u32 = 0u; j < N; j++) {
-        let kjOff = hOff + j * DH;
-        var dot: f32 = 0.0;
-        for (var d: u32 = 0u; d < DH; d++) { dot += qv[d] * K[kjOff + d]; }
-        let e = exp(dot * INV_SCALE - maxS);
-        sumExp += e;
-        if (saveAttn) { queryAttn[qaBase + j] = e; }
-        for (var d: u32 = 0u; d < DH; d++) { acc[d] += e * V[kjOff + d]; }
+    sums[t] = sum;
+    for (var k = 0u; k < DH4; k++) { parts[t][k] = acc[k]; }
+    workgroupBarrier();
+    if (t >= DH4) { return; }
+    var total = 0.0; var out = vec4(0.0);
+    for (var u = 0u; u < T; u++) { total += sums[u]; out += parts[u][t]; }
+    O[(board * N + cell) * D4 + h * DH4 + t] = out / total;
+}`);
+        // W: proj weight, proj bias, ln2 weight, ln2 bias, fc1 weight, fc1 bias, fc2 weight, fc2 bias (in vec4s)
+        const oPb = D * D / 4, oLn = oPb + D / 4, oF1 = oLn + D / 2, oF1b = oF1 + M * D / 4, oF2 = oF1b + M / 4, oF2b = oF2 + D * M / 4;
+        const pipeMlp = pipe(`${buf(1, 'O')} ${buf(2, 'W')} ${buf(3, 'X', 'vec4<f32>', 'read_write')}
+var<workgroup> o: array<vec4<f32>, D4>;
+var<workgroup> x: array<vec4<f32>, D4>;
+var<workgroup> xn: array<vec4<f32>, D4>;
+var<workgroup> hid: array<vec4<f32>, M4>;
+@compute @workgroup_size(D4) fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = w.x;
+    o[t] = O[i * D4 + t];
+    workgroupBarrier();
+    var s = X[i * D4 + t] + W[${oPb}u + t];
+    for (var d = 0u; d < D4; d++) { let v = o[d]; let a = t * D + d; s += vec4(dot(W[a], v), dot(W[a + D4], v), dot(W[a + 2u * D4], v), dot(W[a + 3u * D4], v)); }
+    x[t] = s;
+    workgroupBarrier();
+    ${norm('x', 'W', oLn, 'xn')}
+    workgroupBarrier();
+    for (var r = t; r < M4; r += D4) {
+        s = W[${oF1b}u + r];
+        for (var d = 0u; d < D4; d++) { let v = xn[d]; let a = ${oF1}u + r * D + d; s += vec4(dot(W[a], v), dot(W[a + D4], v), dot(W[a + 2u * D4], v), dot(W[a + 3u * D4], v)); }
+        hid[r] = gelu(s);
     }
-    let invSum = 1.0 / sumExp;
-    let outOff = i * D + h * DH;
-    for (var d: u32 = 0u; d < DH; d++) { attnOut[outOff + d] = acc[d] * invSum; }
-    if (saveAttn) {
-        for (var j: u32 = 0u; j < N; j++) { queryAttn[qaBase + j] *= invSum; }
-    }
-}
-`);
+    workgroupBarrier();
+    s = x[t] + W[${oF2b}u + t];
+    for (var m = 0u; m < M4; m++) { let v = hid[m]; let a = ${oF2}u + t * 4u * M4 + m; s += vec4(dot(W[a], v), dot(W[a + M4], v), dot(W[a + 2u * M4], v), dot(W[a + 3u * M4], v)); }
+    X[i * D4 + t] = s;
+}`);
+        const pipeNorm = pipe(`${buf(1, 'X')} ${buf(2, 'W')} ${buf(3, 'Y', 'vec4<f32>', 'read_write')}
+var<workgroup> x: array<vec4<f32>, D4>;
+var<workgroup> xn: array<vec4<f32>, D4>;
+@compute @workgroup_size(D4) fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = w.x;
+    x[t] = X[i * D4 + t];
+    workgroupBarrier();
+    ${norm('x', 'W', 0, 'xn')}
+    Y[i * D4 + t] = xn[t];
+}`);
+        // W: actor_fc1 weight, bias (in vec4s). A: actor_fc2 weight, bias (floats)
+        const pipeActor = pipe(`${P} ${buf(1, 'Y')} ${buf(2, 'W')} ${buf(3, 'A', 'f32')} ${buf(4, 'logits', 'f32', 'read_write')}
+var<workgroup> x: array<vec4<f32>, ${D / 2}>;
+var<workgroup> g: array<vec4<f32>, D4>;
+@compute @workgroup_size(D4) fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = w.x;
+    x[t] = Y[(i * N + P.head[i / 4u][i % 4u]) * D4 + t];
+    var mean = vec4(0.0); for (var c = 0u; c < N; c++) { mean += Y[(i * N + c) * D4 + t]; }
+    x[D4 + t] = mean / f32(N);
+    workgroupBarrier();
+    var s = W[${D * D / 2}u + t];
+    for (var d = 0u; d < 2u * D4; d++) { let v = x[d]; let a = t * 2u * D + d; s += vec4(dot(W[a], v), dot(W[a + 2u * D4], v), dot(W[a + 4u * D4], v), dot(W[a + 6u * D4], v)); }
+    g[t] = gelu(s);
+    workgroupBarrier();
+    if (t >= 3u) { return; }
+    var out = A[3u * D + t];
+    for (var c = 0u; c < D; c++) { out += A[t * D + c] * g[c / 4u][c % 4u]; }
+    logits[i * 3u + t] = out;
+}`);
 
-        // 4. Proj + Residual + LN2 + MLP + Residual (400 threads, 3 storage bindings)
-        const offProjB = D * D;
-        const offLn2W = offProjB + D;
-        const offLn2B = offLn2W + D;
-        const offFc1W = offLn2B + D;
-        const offFc1B = offFc1W + M * D;
-        const offFc2W = offFc1B + M;
-        const offFc2B = offFc2W + D * M;
-        const pipeProjMlp = mkPipe(`
-@group(0) @binding(0) var<storage, read> attnOut: array<f32>;
-@group(0) @binding(1) var<storage, read> W: array<f32>;
-@group(0) @binding(2) var<storage, read_write> X: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= N) { return; }
-    let xo = i * D;
-    var xv: array<f32, ${D}>;
-    for (var o: u32 = 0u; o < D; o++) {
-        var sum = W[${offProjB}u + o];
-        let wo = o * D;
-        for (var d: u32 = 0u; d < D; d++) { sum += W[wo + d] * attnOut[xo + d]; }
-        xv[o] = X[xo + o] + sum;
-    }
-
-    var mean: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { mean += xv[d]; }
-    mean /= f32(D);
-    var vr: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { let diff = xv[d] - mean; vr += diff * diff; }
-    let invStd = inverseSqrt(vr / f32(D) + 1e-5);
-    var xn: array<f32, ${D}>;
-    for (var d: u32 = 0u; d < D; d++) { xn[d] = (xv[d] - mean) * invStd * W[${offLn2W}u + d] + W[${offLn2B}u + d]; }
-
-    var hid: array<f32, ${M}>;
-    for (var m: u32 = 0u; m < M; m++) {
-        var sum = W[${offFc1B}u + m];
-        let wo = ${offFc1W}u + m * D;
-        for (var d: u32 = 0u; d < D; d++) { sum += W[wo + d] * xn[d]; }
-        hid[m] = gelu(sum);
-    }
-    for (var o: u32 = 0u; o < D; o++) {
-        var sum = W[${offFc2B}u + o];
-        let wo = ${offFc2W}u + o * M;
-        for (var m: u32 = 0u; m < M; m++) { sum += W[wo + m] * hid[m]; }
-        X[xo + o] = xv[o] + sum;
-    }
-}
-`);
-
-        // 5. Final LN (400 threads)
-        const pipeFinLn = mkPipe(`
-@group(0) @binding(0) var<storage, read> X: array<f32>;
-@group(0) @binding(1) var<storage, read> lnW: array<f32>;
-@group(0) @binding(2) var<storage, read> lnB: array<f32>;
-@group(0) @binding(3) var<storage, read_write> XN: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= N) { return; }
-    let xo = i * D;
-    var mean: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { mean += X[xo + d]; }
-    mean /= f32(D);
-    var vr: f32 = 0.0;
-    for (var d: u32 = 0u; d < D; d++) { let diff = X[xo + d] - mean; vr += diff * diff; }
-    let invStd = inverseSqrt(vr / f32(D) + 1e-5);
-    for (var d: u32 = 0u; d < D; d++) { XN[xo + d] = (X[xo + d] - mean) * invStd * lnW[d] + lnB[d]; }
-}
-`);
-
-        // 6. Head + Mean Pool + Actor MLP (1 workgroup)
-        const pipeActor = mkPipe(`
-struct Params { headIdx: u32, queryIdx: u32, p2: u32, p3: u32 };
-@group(0) @binding(0) var<storage, read> XN: array<f32>;
-@group(0) @binding(1) var<uniform> params: Params;
-@group(0) @binding(2) var<storage, read> a1W: array<f32>;
-@group(0) @binding(3) var<storage, read> a1B: array<f32>;
-@group(0) @binding(4) var<storage, read> a2W: array<f32>;
-@group(0) @binding(5) var<storage, read> a2B: array<f32>;
-@group(0) @binding(6) var<storage, read_write> logits: array<f32>;
-@compute @workgroup_size(1)
-fn main() {
-    var pooled: array<f32, ${2 * D}>;
-    let hOff = params.headIdx * D;
-    for (var d: u32 = 0u; d < D; d++) {
-        pooled[d] = XN[hOff + d];
-        var sum: f32 = 0.0;
-        for (var i: u32 = 0u; i < N; i++) { sum += XN[i * D + d]; }
-        pooled[D + d] = sum / f32(N);
-    }
-    var hid: array<f32, ${D}>;
-    for (var o: u32 = 0u; o < D; o++) {
-        var sum = a1B[o];
-        let wo = o * (2u * D);
-        for (var d: u32 = 0u; d < 2u * D; d++) { sum += a1W[wo + d] * pooled[d]; }
-        hid[o] = gelu(sum);
-    }
-    for (var a: u32 = 0u; a < 3u; a++) {
-        var sum = a2B[a];
-        let wo = a * D;
-        for (var d: u32 = 0u; d < D; d++) { sum += a2W[wo + d] * hid[d]; }
-        logits[a] = sum;
-    }
-}
-`);
-
-        const bg = (pipe, bufs) => device.createBindGroup({
-            layout: pipe.getBindGroupLayout(0),
-            entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })),
+        const params = device.createBuffer({ size: 16 + 16 * Math.ceil(B / 4), usage: GPUBufferUsage.UNIFORM | DST });
+        const feats = empty(B * N * F, S | DST), X = empty(B * N * D), Y = empty(B * N * D), O = empty(B * N * D);
+        const [Q, K, V] = [0, 1, 2].map(() => empty(B * N * D));
+        const logits = empty(B * 3, S | GPUBufferUsage.COPY_SRC), read = empty(B * 3, GPUBufferUsage.MAP_READ | DST);
+        const ropeBuf = pack(rope);
+        // Only the first and the last shader read the params (binding 0).
+        const pass = (pipeline, groups, ...buffers) => bind(1, pipeline, groups, buffers);
+        const passP = (pipeline, groups, ...buffers) => bind(0, pipeline, groups, [params, ...buffers]);
+        const bind = (first, pipeline, groups, buffers) => ({
+            pipeline,
+            groups,
+            group: device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: buffers.map((buffer, i) => ({ binding: i + first, resource: { buffer } })),
+            }),
         });
-
-        const bgInput = bg(pipeInput, [bufFeats, bufIpW, bufIpB, bufX]);
-        const bgLayers = layerBufs.map((lb) => ({
-            qkv: bg(pipeQkv, [bufX, lb.qkvPack, bufRopePack, bufQ, bufK, bufV]),
-            attn: bg(pipeAttn, [bufQ, bufK, bufV, bufParams, lb.layerUniform, bufAttnOut, bufQueryAttn]),
-            mlp: bg(pipeProjMlp, [bufAttnOut, lb.mlpPack, bufX]),
-        }));
-        const bgFinLn = bg(pipeFinLn, [bufX, bufFinLnW, bufFinLnB, bufXNorm]);
-        const bgActor = bg(pipeActor, [bufXNorm, bufParams, bufA1W, bufA1B, bufA2W, bufA2B, bufLogits]);
-
-        const initErr = await device.popErrorScope();
-        if (initErr) {
-            throw new Error(`WebGPU validation error during init: ${initErr.message}`);
+        const passes = [passP(pipeInput, N / 64, feats, pack(w['input_proj.weight'], w['input_proj.bias']), X)];
+        for (let l = 0; l < this.cfg.n_layers; l++) {
+            const t = (...names) => pack(...names.flatMap((n) => [w[`blocks.${l}.${n}.weight`], w[`blocks.${l}.${n}.bias`]]));
+            passes.push(pass(pipeQkv, N, X, t('ln1', 'qkv'), ropeBuf, Q, K, V));
+            passes.push(pass(pipeAttn, N * H, Q, K, V, O));
+            passes.push(pass(pipeMlp, N, O, t('proj', 'ln2', 'fc1', 'fc2'), X));
         }
+        passes.push(pass(pipeNorm, N, X, pack(w['final_ln.weight'], w['final_ln.bias']), Y));
+        passes.push(passP(pipeActor, 1, Y, pack(w['actor_fc1.weight'], w['actor_fc1.bias']), pack(w['actor_fc2.weight'], w['actor_fc2.bias']), logits));
 
-        this.gpu = {
-            device, N, H, L,
-            bufFeats, bufParams, bufLogits, bufQueryAttn, bufReadLogits, bufReadAttn,
-            pipeInput, pipeQkv, pipeAttn, pipeProjMlp, pipeFinLn, pipeActor,
-            bgInput, bgLayers, bgFinLn, bgActor,
-            paramsU32: new Uint32Array(4),
-        };
+        const error = await device.popErrorScope();
+        if (error) throw new Error(`WebGPU validation error: ${error.message}`);
+        this.gpu = { device, params, feats, logits, read, passes };
     }
 
-    async forwardWebGPU(board, headIdx, length, queryTokenIdx = headIdx, stallFrac = 0.0) {
-        const g = this.gpu;
-        this._buildFeaturesInto(board, headIdx, length, this.scratch.feats, stallFrac);
-        g.paramsU32[0] = headIdx;
-        g.paramsU32[1] = queryTokenIdx;
-
-        g.device.queue.writeBuffer(g.bufFeats, 0, this.scratch.feats);
-        g.device.queue.writeBuffer(g.bufParams, 0, g.paramsU32);
-
-        const enc = g.device.createCommandEncoder();
-        const pass = enc.beginComputePass();
-
-        const wgN = Math.ceil(g.N / 64);
-        const wgHN = Math.ceil((g.H * g.N) / 64);
-
-        pass.setPipeline(g.pipeInput);
-        pass.setBindGroup(0, g.bgInput);
-        pass.dispatchWorkgroups(wgN);
-
-        for (let l = 0; l < g.L; l++) {
-            const bl = g.bgLayers[l];
-            pass.setPipeline(g.pipeQkv);
-            pass.setBindGroup(0, bl.qkv);
-            pass.dispatchWorkgroups(wgN);
-
-            pass.setPipeline(g.pipeAttn);
-            pass.setBindGroup(0, bl.attn);
-            pass.dispatchWorkgroups(wgHN);
-
-            pass.setPipeline(g.pipeProjMlp);
-            pass.setBindGroup(0, bl.mlp);
-            pass.dispatchWorkgroups(wgN);
+    async forwardWebGPU(boards) {
+        const g = this.gpu, size = 400 * this.inFeatures, head = new Uint32Array(4 + 4 * Math.ceil(MAX_BOARDS / 4));
+        head[0] = boards.length;
+        boards.forEach((b, i) => {
+            head[4 + i] = b.headIdx;
+            this._buildFeaturesInto(b.board, b.headIdx, b.length, this.scratch.feats, b.stallFrac);
+            g.device.queue.writeBuffer(g.feats, i * size * 4, this.scratch.feats);
+        });
+        g.device.queue.writeBuffer(g.params, 0, head);
+        const enc = g.device.createCommandEncoder(), pass = enc.beginComputePass();
+        for (const p of g.passes) {
+            pass.setPipeline(p.pipeline);
+            pass.setBindGroup(0, p.group);
+            pass.dispatchWorkgroups(Math.ceil(p.groups * boards.length));
         }
-
-        pass.setPipeline(g.pipeFinLn);
-        pass.setBindGroup(0, g.bgFinLn);
-        pass.dispatchWorkgroups(wgN);
-
-        pass.setPipeline(g.pipeActor);
-        pass.setBindGroup(0, g.bgActor);
-        pass.dispatchWorkgroups(1);
         pass.end();
-
-        enc.copyBufferToBuffer(g.bufLogits, 0, g.bufReadLogits, 0, 12);
-        enc.copyBufferToBuffer(g.bufQueryAttn, 0, g.bufReadAttn, 0, g.L * g.H * g.N * 4);
+        enc.copyBufferToBuffer(g.logits, 0, g.read, 0, boards.length * 12);
         g.device.queue.submit([enc.finish()]);
-
-        await Promise.all([
-            g.bufReadLogits.mapAsync(GPUMapMode.READ),
-            g.bufReadAttn.mapAsync(GPUMapMode.READ),
-        ]);
-
-        const logits = new Float32Array(g.bufReadLogits.getMappedRange(0, 12).slice(0));
-        const flatAttn = new Float32Array(g.bufReadAttn.getMappedRange().slice(0));
-        g.bufReadLogits.unmap();
-        g.bufReadAttn.unmap();
-
-        const queryAttn = this.scratch.queryAttn;
-        for (let l = 0; l < g.L; l++) {
-            for (let h = 0; h < g.H; h++) {
-                const off = (l * g.H + h) * g.N;
-                queryAttn[l][h].set(flatAttn.subarray(off, off + g.N));
-            }
-        }
-
-        let best = 0;
-        if (logits[1] > logits[best]) best = 1;
-        if (logits[2] > logits[best]) best = 2;
-        return { logits, action: best, queryAttn };
+        await g.read.mapAsync(GPUMapMode.READ);
+        const out = new Float32Array(g.read.getMappedRange().slice(0));
+        g.read.unmap();
+        return boards.map((_, i) => out.slice(3 * i, 3 * i + 3));
     }
 
-    /**
-     * Predict next move & attention maps mapped back into unrotated board (row * n + col).
-     * queryCell: optional {x, y} in board coordinates (defaults to snake head).
-     */
-    async predict(snake, dir, food, queryCell = null, stepsSinceFood = 0) {
-        const n = this.cfg.board_size;
-        const N = n * n;
-        const { board, headIdx, length, stallFrac } = this.encodeBoard(snake, dir, food, stepsSinceFood);
-
-        let queryTokenIdx = headIdx;
-        if (queryCell) {
-            const [qr, qc] = rotCoord(n, dir, queryCell.y, queryCell.x);
-            queryTokenIdx = qr * n + qc;
-        }
-
-        const out = this.backend === 'webgpu'
-            ? await this.forwardWebGPU(board, headIdx, length, queryTokenIdx, stallFrac)
-            : this.forwardJS(board, headIdx, length, queryTokenIdx, stallFrac);
-
-        // Map rotated queryAttn [L][H][N] back into unrotated display coordinates (r * n + c)
-        const displayAttn = out.queryAttn.map((layerHeads) =>
-            layerHeads.map((rotArr) => {
-                const unrot = new Float32Array(N);
-                for (let r = 0; r < n; r++) {
-                    for (let c = 0; c < n; c++) {
-                        const [rr, cc] = rotCoord(n, dir, r, c);
-                        unrot[r * n + c] = rotArr[rr * n + cc];
-                    }
-                }
-                return unrot;
-            })
-        );
-
-        // Softmax probabilities over [left, straight, right]
-        const m = Math.max(out.logits[0], out.logits[1], out.logits[2]);
-        const e0 = Math.exp(out.logits[0] - m);
-        const e1 = Math.exp(out.logits[1] - m);
-        const e2 = Math.exp(out.logits[2] - m);
-        const s = e0 + e1 + e2;
-        const probs = [e0 / s, e1 / s, e2 / s];
-
-        const delta = [-1, 0, 1];
-        const absDir = (dir + delta[out.action] + 4) % 4;
-        return {
-            relAction: out.action,
-            absDir,
-            logits: out.logits,
-            probs,
-            attention: displayAttn, // [L][H][400] in unrotated board coords
-        };
+    /** The network's choice on each board (from encodeBoard). At most MAX_BOARDS boards. action: 0 left, 1 straight, 2 right. */
+    async run(boards) {
+        const all = this.backend === 'webgpu'
+            ? await this.forwardWebGPU(boards)
+            : boards.map((b) => this.forwardJS(b.board, b.headIdx, b.length, b.stallFrac));
+        return all.map((logits) => ({ logits, action: logits.indexOf(Math.max(...logits)) }));
     }
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { SnakeTransformerAgent, rotCoord };
-} else if (typeof window !== 'undefined') {
-    window.SnakeTransformerAgent = SnakeTransformerAgent;
-    window.rotCoord = rotCoord;
+    module.exports = { SnakeTransformerAgent };
 }

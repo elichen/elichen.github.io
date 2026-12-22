@@ -1,305 +1,352 @@
 const $ = (id) => document.getElementById(id);
 const canvas = $('board'),
-  tip = $('tip');
-let grid, gridSource, hover;
+  ctx = canvas.getContext('2d'),
+  tip = $('tip'),
+  chartTip = $('chart-tip');
+const index = (p) => p.y * 20 + p.x;
+const cell = (i) => ({ x: i % 20, y: Math.floor(i / 20) });
 const agent = new SnakeTransformerAgent(),
   sim = new SnakeSim();
-const index = (p) => p.y * 20 + p.x;
-let pin = null,
-  pred,
+
+let explain, // measured curves, the lap and one recorded game, from tools/measure.py
+  pred, // the move for the board of pred.version, and the results of the board tests
   playing = true,
-  timer,
   ready = false,
-  busy = false,
-  pending = false,
-  draggingFood = false,
-  movedFood = false,
-  suppressClick = false;
-let snapshots = [sim.snapshot()],
-  cursor = 0,
+  running = false,
+  version = 0, // goes up with every new board; tests of older boards stop
+  dragging = false,
+  hover = null,
+  frame = 0,
+  due = 0, // when the next move is allowed
+  wake = () => {}, // ends the loop's current wait
   wins = 0,
   games = 0,
-  latency = 0;
+  rate = { from: 0, moves: 0, shown: 0 }, // moves per second
+  snapshots = [],
+  cursor = 0;
 
-function reset() {
-  clearTimeout(timer);
-  sim.reset();
-  pin = null;
+// ---- what this move depends on -----------------------------------------------------------------
+
+// Boards that differ from the real one in one place. Food first, then the cells nearest to the head.
+//   food: the food in up to 8 other cells   empty cell: blocked   body cell: erased with 3 body cells on each side
+function boardTests(real) {
+  const { snake, dir, food } = sim,
+    at = (p) => rotCoord(20, dir, p.y, p.x).reduce((r, c) => r * 20 + c),
+    taken = new Set(snake.map(index)).add(index(food)),
+    free = [];
+  for (let i = 0; i < AREA; i++) if (!taken.has(i)) free.push(i);
+  const edit = (f) => {
+    const board = real.board.slice();
+    f(board);
+    return { ...real, board };
+  };
+  const cells = free.map((i) => ({ i, ...edit((b) => (b[at(cell(i))] = Math.max(2, snake.length >> 1))) }));
+  for (let k = 2; k < snake.length; k++)
+    cells.push({ i: index(snake[k]), ...edit((b) => snake.slice(Math.max(2, k - 3), k + 4).forEach((p) => (b[at(p)] = 0))) });
+  const away = ({ i }) => Math.abs((i % 20) - snake[0].x) + Math.abs(Math.floor(i / 20) - snake[0].y);
+  cells.sort((a, b) => away(a) - away(b));
+
+  // The same cells each time for the same board.
+  let seed = (sim.steps * 7919 + index(snake[0]) * 31 + 1) >>> 0;
+  const foods = [];
+  while (foods.length < 8 && free.length) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const [i] = free.splice(Math.floor((seed / 2 ** 32) * free.length), 1);
+    foods.push({ i: index(food), food: true, ...edit((b) => ((b[at(food)] = 0), (b[at(cell(i))] = -1))) });
+  }
+  return [...foods, ...cells];
+}
+const leadOf = ({ logits }, a) => logits[a] - Math.max(...logits.filter((_, k) => k !== a));
+
+const wait = (ms) => new Promise((done) => {
+  wake = done;
+  setTimeout(done, ms);
+});
+// The board changed.
+function refresh() {
+  version++;
+  run();
+}
+// One loop does all the work. For each board it finds the move. Then, if the game plays, it makes the move;
+// if the game is paused, it tests the board, a few cells at a time.
+async function run() {
+  wake();
+  paint();
+  if (!ready || running) return;
+  running = true;
+  const js = agent.backend !== 'webgpu',
+    size = js ? 1 : MAX_BOARDS;
+  try {
+    for (;;) {
+      if (sim.done) {
+        if (!playing) break;
+        const v = version;
+        await wait(sim.won ? 2500 : 900);
+        if (playing && v === version) reset();
+      } else if (pred?.version !== version) {
+        const v = version,
+          real = agent.encodeBoard(sim.snake, sim.dir, sim.food, sim.stepsSinceFood),
+          [move] = await agent.run([real]);
+        if (js) await wait(0);
+        if (v !== version) continue;
+        const a = move.action;
+        pred = { version, real, action: a, dir: (sim.dir + a + 3) % 4, lead: leadOf(move, a), tests: null, foods: 0, changed: 0, use: new Float32Array(AREA).fill(-1), done: 0, total: 1 };
+      } else if (playing) {
+        const now = performance.now();
+        if (document.hidden || due - now > 1) {
+          await wait(document.hidden ? 250 : due - now);
+          continue;
+        }
+        due = Math.max(due + 1000 / Number($('speed').value), now - 50); // catch up after a short delay only
+        rate.moves++;
+        if (now - rate.from > 500) rate = { from: now, moves: 0, shown: (1000 * rate.moves) / (now - rate.from) };
+        step();
+      } else {
+        const p = pred;
+        if (!p.tests) {
+          p.tests = boardTests(p.real);
+          p.total = p.tests.length;
+          p.foods = p.tests.filter((t) => t.food).length;
+        }
+        if (p.done >= p.total) break;
+        const batch = p.tests.slice(p.done, p.done + size),
+          out = await agent.run(batch);
+        if (js) await wait(0);
+        batch.forEach((t, k) => {
+          // Share of the move's lead over the next best move that the change takes away. 1: another move wins.
+          const lost = Math.max(0, Math.min(1, 1 - leadOf(out[k], p.action) / Math.max(p.lead, 1e-6)));
+          if (t.food) {
+            p.changed += out[k].action !== p.action;
+            p.use[t.i] = Math.max(0, p.use[t.i]) + lost / p.foods;
+          } else p.use[t.i] = lost;
+        });
+        p.done += batch.length;
+        paint();
+      }
+    }
+  } catch (error) {
+    fail(error);
+  } finally {
+    running = false;
+  }
+  paint();
+}
+
+// ---- board -------------------------------------------------------------------------------------
+
+const S = canvas.width / 20,
+  INK = '#101724',
+  HEAD = '#c4fa80';
+const mid = (p) => [(p.x + 0.5) * S, (p.y + 0.5) * S];
+function curveAt(values, length) {
+  const x = explain.at.slice(1).map((v, i) => (v + explain.at[i]) / 2);
+  let i = x.findIndex((v) => v >= length);
+  if (i === 0) return values[0];
+  if (i < 0) return values.at(-1);
+  return values[i - 1] + ((values[i] - values[i - 1]) * (length - x[i - 1])) / (x[i] - x[i - 1]);
+}
+function chevron(p, d, size, width, color, c = ctx, unit = S) {
+  c.save();
+  c.translate((p.x + 0.5) * unit, (p.y + 0.5) * unit);
+  c.rotate(((d - 1) * Math.PI) / 2);
+  c.beginPath();
+  c.moveTo(-0.5 * size, -0.75 * size);
+  c.lineTo(0.5 * size, 0);
+  c.lineTo(-0.5 * size, 0.75 * size);
+  c.lineWidth = width;
+  c.strokeStyle = color;
+  c.stroke();
+  c.restore();
+}
+function dot(p, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(...mid(p), S * r, 0, 7);
+  ctx.fill();
+}
+function heat(v) {
+  const stops = [[23, 32, 48], [42, 98, 210], [70, 223, 255]],
+    x = 2 * v ** 0.7,
+    k = Math.min(1, Math.floor(x));
+  return `rgb(${stops[k].map((c, i) => Math.round(c + (stops[k + 1][i] - c) * (x - k)))})`;
+}
+// The map belongs to one board, so it shows only while the game is paused.
+const shown = () => !playing && !sim.done && pred?.version === version;
+function draw() {
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.fillStyle = INK;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < AREA; i++) {
+    ctx.fillStyle = heat(shown() ? Math.max(0, pred.use[i]) : 0);
+    ctx.fillRect((i % 20) * S + 1, Math.floor(i / 20) * S + 1, S - 2, S - 2);
+  }
+  const { snake, food } = sim,
+    trace = () => {
+      ctx.beginPath();
+      snake.forEach((p, i) => (i ? ctx.lineTo(...mid(p)) : ctx.moveTo(...mid(p))));
+      ctx.stroke();
+    };
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = S * 0.52;
+  trace();
+  ctx.strokeStyle = '#6fae7c';
+  ctx.lineWidth = S * 0.36;
+  trace();
+  dot(snake[0], 0.38, HEAD);
+  ctx.save();
+  ctx.translate(...mid(snake[0]));
+  ctx.rotate(((sim.dir - 1) * Math.PI) / 2);
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = '#12201b';
+    ctx.beginPath();
+    ctx.arc(0.14 * S, side * 0.145 * S, 0.068 * S, 0, 7);
+    ctx.fill();
+  }
+  ctx.restore();
+  if (food) dot(food, 0.33, INK), dot(food, 0.28, '#ff7462');
+  if (shown()) {
+    const next = { x: snake[0].x + DIRS[pred.dir].x, y: snake[0].y + DIRS[pred.dir].y };
+    chevron(next, pred.dir, S * 0.32, 15, INK);
+    chevron(next, pred.dir, S * 0.32, 7, HEAD);
+  }
+  showTip();
+}
+function showTip() {
+  const use = hover && shown() && !dragging ? pred.use[index(hover)] : -1;
+  tip.hidden = use < 0;
+  if (tip.hidden) return;
+  const isBody = sim.snake.some((p) => near(p, hover, 0)),
+    what = near(hover, sim.food, 0) ? 'Food elsewhere' : isBody ? 'Body erased here' : 'Cell blocked';
+  tip.textContent = `${what}: ${use >= 1 ? 'another move' : use < 0.005 ? 'no effect' : `choice ${percent(use)} weaker`}`;
+  tip.style.left = Math.max(23, Math.min(77, (hover.x + 0.5) * 5)) + '%';
+  tip.style.top = (hover.y < 2 ? hover.y + 1.3 : hover.y - 1.2) * 5 + '%';
+}
+
+// ---- chart -------------------------------------------------------------------------------------
+
+const C = { left: 50, right: 612, top: 14, bottom: 196 };
+const cx = (length) => C.left + ((length - 3) / 394) * (C.right - C.left);
+const cy = (share) => C.bottom - share * (C.bottom - C.top);
+const percent = (v) => Math.round(100 * v) + '%';
+function buildChart() {
+  const x = explain.at.slice(1).map((v, i) => (v + explain.at[i]) / 2);
+  const line = (v) => v.map((y, i) => (i ? 'L' : 'M') + cx(x[i]).toFixed(1) + ' ' + cy(y).toFixed(1)).join('');
+  let svg = '';
+  for (const v of [0, 0.5, 1])
+    svg += `<line class="grid" x1="${C.left}" x2="${C.right}" y1="${cy(v)}" y2="${cy(v)}"/><text x="${C.left - 8}" y="${cy(v) + 4}" text-anchor="end">${percent(v)}</text>`;
+  for (const v of [3, 100, 200, 300, 397]) svg += `<text x="${cx(v)}" y="${C.bottom + 17}" text-anchor="middle">${v}</text>`;
+  svg += `<text x="${(C.left + C.right) / 2}" y="${C.bottom + 32}" text-anchor="middle">Snake length in cells</text>`;
+  for (const [key, name, values, dy] of [
+    ['lap', 'Move follows the lap', explain.follow, 26],
+    ['food', 'Moving the food changes the move', explain.food, -36],
+  ])
+    svg += `<path class="${key}" d="${line(values)}"/><text class="name" x="${C.right - 14}" y="${cy(values.at(-1)) + dy}" text-anchor="end"><tspan class="${key}">● </tspan>${name}</text>`;
+  svg += `<line id="hover" class="cursor" y1="${C.top}" y2="${C.bottom}" visibility="hidden"/><g id="now"><line y1="${C.top}" y2="${C.bottom}"/><circle r="6" cy="${C.bottom}"/></g>`;
+  $('chart').innerHTML = svg;
+
+  const lap = $('lap').getContext('2d');
+  lap.lineCap = lap.lineJoin = 'round';
+  explain.lap.forEach(([d, share], i) => {
+    lap.globalAlpha = 0.12 + 0.88 * Math.max(0, (share - 0.35) / 0.65);
+    chevron(cell(i), d, 7, 2.5, '#4b8df0', lap, 30);
+  });
+}
+function chartLength(e) {
+  const r = $('chart').getBoundingClientRect(),
+    x = ((e.clientX - r.left) / r.width) * 630;
+  return Math.round(3 + 394 * Math.max(0, Math.min(1, (x - C.left) / (C.right - C.left))));
+}
+
+// A board from one recorded game, the first time the snake has this length.
+function jump(length) {
+  const { path, grow, dir } = explain.recorded,
+    grown = Math.min(length, 397) - 3,
+    t = grown ? grow[grown - 1] + 1 : 2;
+  sim.restore({
+    dir: dir[t - 1],
+    snake: Array.from({ length: grown + 3 }, (_, i) => cell(path[t - i])),
+    food: cell(path[grow[grown] + 1]),
+    score: grown,
+    steps: t,
+    stepsSinceFood: grown ? 0 : t,
+    done: false,
+    won: false,
+    reason: null,
+  });
+  begin();
+}
+
+// ---- page --------------------------------------------------------------------------------------
+
+function begin() {
   snapshots = [sim.snapshot()];
   cursor = 0;
   refresh();
 }
-function draw() {
-  const c = canvas.getContext('2d'),
-    n = 20,
-    s = canvas.width / n;
-  const xy = (i) => [((i % n) + 0.5) * s, (Math.floor(i / n) + 0.5) * s];
-  const origin = index(pin || sim.snake[0]);
-  const peak = Math.max(...grid) || 1;
-  c.fillStyle = '#101724';
-  c.fillRect(0, 0, canvas.width, canvas.height);
-  for (let i = 0; i < n * n; i++) {
-    const [x, y] = xy(i);
-    const v = Math.sqrt(grid[i] / peak);
-    c.fillStyle =
-      v < 0.5
-        ? 'rgb(' + (23 + 38 * v) + ',' + (32 + 132 * v) + ',' + (48 + 324 * v) + ')'
-        : 'rgb(' + (42 + 56 * (v - 0.5)) + ',' + (98 + 250 * (v - 0.5)) + ',' + (210 + 90 * (v - 0.5)) + ')';
-    c.fillRect(x - s / 2 + 1, y - s / 2 + 1, s - 2, s - 2);
-  }
-  function dot(i, r, color) {
-    c.fillStyle = color;
-    c.beginPath();
-    c.arc(...xy(i), s * r, 0, 7);
-    c.fill();
-  }
-  const body = sim.snake.map(index);
-  c.lineCap = c.lineJoin = 'round';
-  c.beginPath();
-  body.forEach((i, j) => (j ? c.lineTo(...xy(i)) : c.moveTo(...xy(i))));
-  c.strokeStyle = '#101724';
-  c.lineWidth = s * 0.56;
-  c.stroke();
-  const gradient = c.createLinearGradient(...xy(body.at(-1)), ...xy(body[0]));
-  gradient.addColorStop(0, '#50bc85');
-  gradient.addColorStop(1, '#c4fa80');
-  c.strokeStyle = gradient;
-  c.lineWidth = s * 0.43;
-  c.stroke();
-  if (body.length > 1) dot(body.at(-1), 0.11, '#12201b');
-  dot(body[0], 0.37, '#c4fa80');
-  c.save();
-  c.translate(...xy(body[0]));
-  c.rotate(((sim.dir - 1) * Math.PI) / 2);
-  for (const side of [-1, 1]) {
-    c.fillStyle = '#12201b';
-    c.beginPath();
-    c.arc(0.14 * s, side * 0.145 * s, 0.068 * s, 0, 7);
-    c.fill();
-  }
-  c.restore();
-  if (sim.food) {
-    const food = index(sim.food);
-    dot(food, 0.54, '#ff746236');
-    dot(food, 0.34, '#ff7462');
-    if (draggingFood || (hover && isFood(hover))) {
-      c.lineWidth = 3;
-      c.strokeStyle = '#fffb';
-      c.beginPath();
-      c.arc(...xy(food), s * 0.44, 0, 7);
-      c.stroke();
-    }
-  }
-  if (!sim.done && pred) {
-    const head = sim.snake[0];
-    const deltas = [-1, 0, 1];
-    for (let a = 0; a < 3; a++) {
-      const p = pred.probs[a];
-      if (p < 0.02) continue;
-      const d = (sim.dir + deltas[a] + 4) % 4;
-      const nx = head.x + DIRS[d].x,
-        ny = head.y + DIRS[d].y;
-      if (nx < 0 || nx >= n || ny < 0 || ny >= n) continue;
-      const best = a === pred.relAction;
-      c.save();
-      c.translate((nx + 0.5) * s, (ny + 0.5) * s);
-      c.rotate(((d - 1) * Math.PI) / 2);
-      c.lineCap = c.lineJoin = 'round';
-      c.beginPath();
-      c.moveTo(-0.12 * s, -0.17 * s);
-      c.lineTo(0.13 * s, 0);
-      c.lineTo(-0.12 * s, 0.17 * s);
-      c.globalAlpha = best ? 0.5 + 0.5 * p : 0.25 + 0.65 * p;
-      c.lineWidth = 7;
-      c.strokeStyle = '#0c1525';
-      c.stroke();
-      c.lineWidth = 3.5;
-      c.strokeStyle = best ? '#bcf886' : '#f4f6fb';
-      c.stroke();
-      c.restore();
-    }
-  }
-  const [x, y] = xy(origin);
-  c.lineWidth = 7;
-  c.strokeStyle = '#0c1525';
-  c.strokeRect(x - 22, y - 22, 44, 44);
-  c.lineWidth = 4;
-  c.strokeStyle = 'white';
-  c.strokeRect(x - 22, y - 22, 44, 44);
-  $('peak').textContent = 'Peak ' + percent(peak);
-  showTip();
+function reset() {
+  sim.reset();
+  begin();
 }
-function percent(value) {
-  return Number((100 * value).toPrecision(4)) + '%';
-}
-function showTip() {
-  tip.hidden = draggingFood || !hover || !grid;
-  if (tip.hidden) return;
-  const { x, y } = hover;
-  const idx = index(hover);
-  tip.textContent = percent(grid[idx]) + (gridSource ? ' · ' + gridSource[idx] : '');
-  const tx = x < 3 ? 0 : x > 16 ? -100 : -50;
-  const ty = y < 3 ? 0 : -100;
-  tip.style.left = Math.max(2, Math.min(98, (x + 0.5) * 5)) + '%';
-  tip.style.top = (y < 3 ? y + 1.3 : y - 0.3) * 5 + '%';
-  tip.style.transform = 'translate(' + tx + '%,' + ty + '%)';
-}
-function computeGrid() {
-  const layerVal = $('layer').value,
-    headVal = $('head').value;
-  $('head').disabled = layerVal === 'all';
-  if (layerVal === 'all') {
-    const out = new Float32Array(400),
-      src = new Array(400);
-    for (let l = 0; l < pred.attention.length; l++) {
-      for (let h = 0; h < pred.attention[l].length; h++) {
-        const row = pred.attention[l][h];
-        for (let i = 0; i < 400; i++) {
-          if (row[i] > out[i]) {
-            out[i] = row[i];
-            src[i] = 'L' + (l + 1) + ' H' + (h + 1);
-          }
-        }
-      }
-    }
-    $('subtitle').textContent = 'Peak attention across all 16 heads from the outlined cell.';
-    return { grid: out, source: src };
-  }
-  const l = Number(layerVal),
-    heads = pred.attention[l];
-  if (headVal === 'peak') {
-    const out = new Float32Array(400),
-      src = new Array(400);
-    for (let h = 0; h < heads.length; h++) {
-      const row = heads[h];
-      for (let i = 0; i < 400; i++) {
-        if (row[i] > out[i]) {
-          out[i] = row[i];
-          src[i] = 'H' + (h + 1);
-        }
-      }
-    }
-    $('subtitle').textContent = 'Layer ' + (l + 1) + ' peak attention across 4 heads from the outlined cell.';
-    return { grid: out, source: src };
-  }
-  if (headVal === 'avg') {
-    const out = new Float32Array(400);
-    for (let h = 0; h < heads.length; h++) {
-      const row = heads[h];
-      for (let i = 0; i < 400; i++) out[i] += row[i] / heads.length;
-    }
-    $('subtitle').textContent = 'Layer ' + (l + 1) + ' average attention across 4 heads from the outlined cell.';
-    return { grid: out, source: null };
-  }
-  const h = Number(headVal);
-  $('subtitle').textContent = 'Layer ' + (l + 1) + ' · Head ' + (h + 1) + ' attention from the outlined cell.';
-  return { grid: heads[h], source: null };
+// Draw at most once per screen frame: the game can make many moves in one.
+function paint() {
+  frame ||= requestAnimationFrame(render);
 }
 function render() {
+  cancelAnimationFrame(frame);
+  frame = 0;
   $('play').textContent = playing ? 'Ⅱ  Pause' : '▶  Play';
   $('play').disabled = !ready;
   $('step').disabled = !pred || sim.done;
   $('back').disabled = cursor === 0;
-  $('history').max = snapshots.length - 1;
-  $('history').value = cursor;
-  $('stats').textContent = ready
-    ? (agent.backend === 'webgpu' ? 'WebGPU' : 'JavaScript') +
-      ' · ' +
-      latency.toFixed(1) +
-      ' ms · ' +
-      wins +
-      ' wins in ' +
-      games +
-      ' games'
-    : '';
-  $('state').textContent = sim.done
-    ? sim.won
-      ? 'Board filled'
-      : 'Game over'
-    : !ready
-      ? 'Loading model'
-      : playing
-        ? 'Playing'
-        : 'Paused';
   $('score').textContent = sim.score;
-  $('move').textContent = sim.steps;
-  $('follow').hidden = !pin;
-  $('source').textContent = pin ? 'column ' + (pin.x + 1) + ', row ' + (pin.y + 1) : 'snake head';
-  if (!pred) return;
-  ({ grid, source: gridSource } = computeGrid());
+  $('state').textContent = !ready ? 'Loading model' : sim.done ? (sim.won ? 'Board filled' : 'Game over') : playing ? 'Playing' : 'Paused';
   draw();
-  const probsEl = $('probs');
-  if (sim.done) {
-    probsEl.innerHTML = '<strong>' + (sim.won ? 'Board filled' : 'Game over') + '</strong>';
-  } else {
-    const icons = ['↰', '↑', '↱'];
-    const names = ['Turn left', 'Straight', 'Turn right'];
-    probsEl.innerHTML = pred.probs
-      .map(
-        (p, a) =>
-          '<span class="' +
-          (a === pred.relAction ? 'best' : '') +
-          '" title="' +
-          names[a] +
-          '">' +
-          icons[a] +
-          ' ' +
-          Math.round(100 * p) +
-          '%</span>',
-      )
-      .join('');
-  }
+  if (!explain || !pred) return;
+  const { foods, changed, done, total, tests } = pred,
+    tested = tests && done >= foods,
+    paused = !playing && !sim.done;
+  $('scale').style.visibility = paused ? '' : 'hidden';
+  $('verdict').textContent = sim.done
+    ? sim.won
+      ? 'It filled the board.'
+      : 'Game over.'
+    : playing
+      ? 'Pause to see what it uses.'
+      : !tested
+        ? 'Testing the food…'
+        : !foods
+          ? 'There is no other cell for the food.'
+          : changed >= foods / 2
+            ? 'The food decides this move.'
+            : changed
+              ? 'The food has some effect on this move.'
+              : 'The food does not matter for this move.';
+  $('test').textContent =
+    playing && !sim.done
+      ? rate.shown ? `${rate.shown.toFixed(0)} moves per second` : ''
+      : paused && tested && foods ? `Moving the food changes it in ${changed} of ${foods} tests.` : '';
+  $('tested').textContent = done === total ? 'Whole board tested' : `Tested ${percent(done / total)}`;
+  $('now').setAttribute('transform', `translate(${cx(sim.snake.length)} 0)`);
+  $('chart').setAttribute('aria-valuenow', sim.snake.length);
+  $('stats').textContent = `This session: ${wins} full boards in ${games} games. The network runs with ${agent.backend === 'webgpu' ? 'WebGPU' : 'JavaScript'}.`;
 }
-
-// GPU inference reuses buffers. Coalesce input while a prediction is in flight.
-async function refresh() {
-  clearTimeout(timer);
-  pred = null;
-  if (!ready) {
-    render();
-    return;
-  }
-  if (busy) {
-    pending = true;
-    return;
-  }
-  busy = true;
-  try {
-    do {
-      pending = false;
-      const start = performance.now();
-      const result = await agent.predict(sim.snake, sim.dir, sim.food, pin, sim.stepsSinceFood);
-      latency = performance.now() - start;
-      if (!pending) pred = result;
-    } while (pending);
-    render();
-    schedule();
-  } catch (error) {
-    fail(error);
-  } finally {
-    busy = false;
-  }
+function setPlaying(on) {
+  playing = on;
+  due = 0;
+  rate = { from: performance.now(), moves: 0, shown: 0 };
+  run();
 }
-function schedule() {
-  clearTimeout(timer);
-  if (!playing || !pred) return;
-  if (sim.done) timer = setTimeout(reset, sim.won ? 1600 : 600);
-  else timer = setTimeout(step, Math.max(0, 1000 / Number($('speed').value) - latency));
-}
-function pause() {
-  clearTimeout(timer);
-  playing = false;
-}
-function jump(i) {
+const pause = () => setPlaying(false);
+function show(i) {
   if (i < 0 || i >= snapshots.length) return;
   cursor = i;
   sim.restore(snapshots[i]);
   refresh();
 }
 function step() {
-  if (!pred || sim.done) return;
-  if (cursor < snapshots.length - 1) return jump(cursor + 1);
-  sim.stepAbsDir(pred.absDir);
+  if (pred?.version !== version || sim.done) return;
+  if (cursor < snapshots.length - 1) return show(cursor + 1);
+  sim.stepAbsDir(pred.dir);
   if (sim.done) {
     games++;
     if (sim.won) wins++;
@@ -309,153 +356,110 @@ function step() {
   cursor = snapshots.length - 1;
   refresh();
 }
-function toggle() {
-  if (playing) pause();
-  else {
-    playing = true;
-    schedule();
-  }
-  render();
-}
-$('play').onclick = toggle;
+$('play').onclick = () => setPlaying(!playing);
 $('step').onclick = () => {
   pause();
   step();
 };
 $('back').onclick = () => {
   pause();
-  jump(cursor - 1);
+  show(cursor - 1);
 };
-$('history').oninput = (e) => {
-  pause();
-  jump(Number(e.target.value));
-};
-$('speed').onchange = schedule;
-document.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, select, summary, canvas') || e.metaKey || e.altKey || e.ctrlKey) return;
-  const key = { ArrowLeft: 'back', ArrowRight: 'step', ' ': 'play', r: 'reset' }[e.key];
-  if (!key || (e.key === ' ' && e.target.closest('button'))) return;
-  e.preventDefault();
-  $(key).click();
-});
 $('reset').onclick = reset;
-$('layer').onchange = $('head').onchange = render;
-$('follow').onclick = () => {
-  pause();
-  pin = null;
-  refresh();
-};
-function cellAt(event) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: Math.max(0, Math.min(19, Math.floor((20 * (event.clientX - rect.left)) / rect.width))),
-    y: Math.max(0, Math.min(19, Math.floor((20 * (event.clientY - rect.top)) / rect.height))),
-  };
-}
-function isFood(cell) {
-  return !!(sim.food && cell && cell.x === sim.food.x && cell.y === sim.food.y);
-}
-function isSnake(cell) {
-  return sim.snake.some((s) => s.x === cell.x && s.y === cell.y);
-}
-function select(cell) {
-  pause();
-  pin = cell;
-  refresh();
-}
-canvas.onpointerdown = (e) => {
-  if (e.button !== 0 || sim.done) return;
-  const cell = cellAt(e);
-  if (!isFood(cell)) return;
-  draggingFood = true;
-  movedFood = false;
-  pause();
-  canvas.classList.add('grabbing');
-  try {
-    canvas.setPointerCapture?.(e.pointerId);
-  } catch {}
+$('speed').onchange = () => setPlaying(playing);
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('select, summary, #chart') || e.metaKey || e.altKey || e.ctrlKey) return;
+  const id = { ArrowLeft: 'back', ArrowRight: 'step', ' ': 'play', r: 'reset' }[e.key];
+  if (!id || (e.key === ' ' && e.target.closest('button'))) return;
   e.preventDefault();
-  if (pred) draw();
+  $(id).click();
+});
+
+// Drag the food.
+function cellAt(e) {
+  const r = canvas.getBoundingClientRect(),
+    at = (v, size) => Math.max(0, Math.min(19, Math.floor((20 * v) / size)));
+  return { x: at(e.clientX - r.left, r.width), y: at(e.clientY - r.top, r.height) };
+}
+const near = (a, b, d) => !!a && !!b && Math.abs(a.x - b.x) <= d && Math.abs(a.y - b.y) <= d;
+canvas.onpointerdown = (e) => {
+  if (e.button !== 0 || sim.done || !ready || !near(cellAt(e), sim.food, e.pointerType === 'touch' ? 1 : 0)) return;
+  dragging = true;
+  pause();
+  canvas.setPointerCapture(e.pointerId);
 };
 canvas.onpointermove = (e) => {
-  const cell = cellAt(e);
-  if (draggingFood) {
-    e.preventDefault();
-    if (!isSnake(cell) && (!sim.food || cell.x !== sim.food.x || cell.y !== sim.food.y)) {
-      movedFood = true;
-      sim.food = cell;
-      snapshots[cursor] = sim.snapshot();
-      snapshots.length = cursor + 1;
-      refresh();
-    }
-    return;
-  }
-  const prevFoodHover = hover && isFood(hover);
-  hover = cell;
-  const nowFoodHover = !sim.done && isFood(cell);
-  canvas.classList.toggle('grab', nowFoodHover);
-  if (pred && prevFoodHover !== nowFoodHover) draw();
-  showTip();
+  const p = cellAt(e);
+  canvas.style.cursor = dragging ? 'grabbing' : near(p, sim.food, 0) ? 'grab' : '';
+  hover = p;
+  if (!dragging) return showTip();
+  if (near(p, sim.food, 0) || sim.snake.some((s) => near(s, p, 0))) return;
+  sim.food = p;
+  snapshots[cursor] = sim.snapshot();
+  snapshots.length = cursor + 1;
+  refresh();
 };
-function endFoodDrag() {
-  if (!draggingFood) return;
-  draggingFood = false;
-  canvas.classList.remove('grabbing');
-  suppressClick = movedFood;
-  if (pred) draw();
-  showTip();
-}
-canvas.onpointerup = canvas.onpointercancel = endFoodDrag;
-canvas.onpointerleave = canvas.onblur = () => {
-  const prevFoodHover = hover && isFood(hover);
+canvas.onpointerup = canvas.onpointercancel = () => {
+  dragging = false;
+  canvas.style.cursor = '';
+};
+canvas.onpointerleave = () => {
   hover = null;
-  canvas.classList.remove('grab');
-  if (pred && prevFoodHover) draw();
   showTip();
 };
-canvas.onclick = (e) => {
-  if (suppressClick) {
-    suppressClick = false;
-    return;
-  }
-  select(cellAt(e));
+// On touch screens, keep the page still only while the finger is on the food.
+canvas.addEventListener('touchstart', (e) => dragging && e.preventDefault(), { passive: false });
+canvas.addEventListener('touchmove', (e) => dragging && e.preventDefault(), { passive: false });
+
+$('chart').onpointermove = (e) => {
+  if (!explain) return;
+  const length = chartLength(e),
+    x = cx(length);
+  $('hover').setAttribute('x1', x);
+  $('hover').setAttribute('x2', x);
+  $('hover').setAttribute('visibility', 'visible');
+  chartTip.hidden = false;
+  chartTip.innerHTML = `<b>${length} cells</b><br>Follows the lap ${percent(curveAt(explain.follow, length))}<br>Food changes it ${percent(curveAt(explain.food, length))}`;
+  chartTip.style.left = Math.max(14, Math.min(78, (x / 630) * 100)) + '%';
 };
-canvas.onkeydown = (e) => {
-  const dir = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft'].indexOf(e.key);
-  if (e.key === 'Escape') return select(null);
-  if (e.key === 'Enter') return select(hover || pin || sim.snake[0]);
-  if (dir < 0) return;
+$('chart').onpointerleave = () => {
+  chartTip.hidden = true;
+  $('hover')?.setAttribute('visibility', 'hidden');
+};
+$('chart').onclick = (e) => ready && jump(chartLength(e));
+$('chart').onkeydown = (e) => {
+  const by = { ArrowRight: 10, ArrowUp: 10, ArrowLeft: -10, ArrowDown: -10, PageUp: 50, PageDown: -50 }[e.key];
+  if (!by || !ready) return;
   e.preventDefault();
-  const cell = hover || pin || sim.snake[0];
-  const clamp = (v) => Math.max(0, Math.min(19, v));
-  hover = { x: clamp(cell.x + DIRS[dir].x), y: clamp(cell.y + DIRS[dir].y) };
-  showTip();
+  jump(Math.max(3, Math.min(397, sim.snake.length + by)));
 };
+
 function fail(error) {
   pause();
+  ready = false;
+  render();
   $('state').textContent = 'Model unavailable';
-  $('play').disabled = true;
   console.error(error);
 }
-window.__snakeTransformerApp = {
-  agent,
-  sim,
-  get running() {
-    return playing;
-  },
-  set running(value) {
-    if (playing !== value) toggle();
-  },
-  get stepping() {
-    return busy;
-  },
-};
+function unpack(data) {
+  const step = [-20, 1, 20, -1],
+    { start, moves, grow } = data.game,
+    path = [start],
+    dir = Array.from(moves, Number);
+  for (const d of dir) path.push(path.at(-1) + step[d]);
+  return { ...data, recorded: { path, grow, dir } };
+}
+window.snakeTransformer = { agent, sim, jump, get pred() { return pred; } };
 render();
 const params = new URLSearchParams(location.search);
-agent
-  .load(params.get('weights') || './weights.bin', { preferWebGPU: params.get('backend') !== 'js' })
-  .then(() => {
+Promise.all([
+  agent.load('./weights.bin', { preferWebGPU: params.get('backend') !== 'js' }),
+  fetch('data/explain.json').then((r) => r.json()),
+])
+  .then(([, data]) => {
+    explain = unpack(data);
+    buildChart();
     ready = true;
-    return refresh();
+    begin();
   })
   .catch(fail);
