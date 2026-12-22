@@ -134,7 +134,7 @@ Human vs a policy trained on Nitro with JAX (~600k steps/s): DAgger clone of a s
 
 ## Army Ant Bridge (`/ant-bridge/`)
 
-*Eciton hamatum* cross a forked twig and build a living bridge that slides into the gap (Reid et al. 2015 PNAS, Garnier et al. 2013, Lutz et al. 2021). Replaced the old `neural-bridge/` (now a redirect). No bridge logic anywhere: three per-ant rules in `sim.js` (walk the shortest way over footing; hold when footing is poor and lock if walked over, less on sagging footing; leave when traffic over you drops, never while others hang from you).
+*Eciton hamatum* cross a forked twig and build a living bridge that slides into the gap (Reid et al. 2015 PNAS, Garnier et al. 2013, Lutz et al. 2021). No bridge logic anywhere: three per-ant rules in `sim.js` (walk the shortest way over footing; hold when footing is poor and lock if walked over, less on sagging footing; leave when traffic over you drops, never while others hang from you).
 
 - `sim.js` is shared by the page and the Node tools: 1.25 mm footing grid, Dijkstra path fields every 0.4 s, bridge ants as two-particle PBD bodies with leg constraints. `render.js` (instanced ants, leg IK, half-res gather DOF + ACES), `ant-model.js` (procedural worker), `main.js`.
 - Calibrated against Reid's Fig. 2 (distance moved vs angle and traffic) by sweeps; the article's "Measured" table is `node tools/sweep.mjs --angles 12,20,40,60 --traffics 50,100,200,300 --seeds 4 --minutes 30`. Re-run it after changing any parameter in `PARAMS` and update the table.

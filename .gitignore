@@ -18,8 +18,6 @@ concept-steering/model/
 /double-pendulum/trained-weights-double-sac.json
 /drone-racing/model/policy.bin
 /drone-racing/model/policy.json
-/drum/model/listener.bin
-/drum/model/listener.json
 /emojimata/8000.weights.h5.json
 /fly-brain/model/banc.gz
 /fly-brain/model/neurons.json
