@@ -85,8 +85,10 @@
       <strong>The teacher</strong> is an implicit cloth solver written for this page. It models stretch,
       shear, isometric bending, Kelvin–Voigt internal damping, normal and tangential aerodynamic drag,
       cloth-on-cloth and obstacle Coulomb friction, and barrier contact with the table, balls, rods and
-      the cloth itself (at 8 mm clearance) so layers never pass through each other. Each frame takes ten
-      substeps solved with Newton’s method. It is accurate and slow.
+      the cloth itself. Each frame takes ten substeps solved with Newton’s method. It is accurate and
+      slow, with one known flaw: its cloth-on-cloth contact keeps vertices 8 mm apart, but they sit
+      20 mm apart on the towel, so in tight crumples one layer can slip through another. You can see it
+      in the ball drape and pick-and-place recordings.
     </p>
     <p>
       <strong>The student</strong> is a four-level geometric multigrid V-cycle graph neural network
@@ -94,8 +96,10 @@
       between strides 1, 2, 4 and 8). Coarse levels carry tension across the full towel in one pass, while
       dynamic spatial contact edges handle folds and self-collision. Each frame it reads two steps of
       velocity history, surface normals, local curvature, wind, grippers and nearby obstacles, and predicts
-      the residual acceleration on top of ballistic gravity, followed by obstacle projection and a
-      lightweight Verlet-safe vertex–face self-contact pass to keep folded layers cleanly separated.
+      the residual acceleration on top of ballistic gravity. That proposal is then pushed out of
+      obstacles, and a self-contact pass written by hand, not learned, keeps layers from passing through
+      each other: it holds vertices off triangles and edges off edges, then tests every edge against
+      every triangle and holds back the motion of any that would still cross.
     </p>
     <p>
       <strong>Training</strong> used 576 five-second clips across eight scenarios (draping over balls and
@@ -105,12 +109,13 @@
       free-fall and still-table anchors—followed by physics-energy fine-tuning on 40–260 frame
       persistent own-rollouts (StVK membrane, isometric bending, IPC self-contact barrier, and
       tangential obstacle friction, regularized by distillation to the base policy) and checkpoint
-      weight averaging.
+      weight averaging. That stage left untouched towels slowly curling up at the edges, so a last short
+      run on up to 420 frame own-rollouts taught loose towels to lie flat again.
     </p>
     <p>
       <strong>How close it gets.</strong> The four buttons under “Solver vs network” replay held-out
-      five-second clips side by side (3.8–8.8 cm mean vertex distance at 5 s, with ~0.14–0.23% mean edge
-      strain on folds and drapes). It still drifts most during sustained strong gusts (&gt; 3 m/s) on
+      five-second clips side by side (1.6–9.0 cm mean vertex distance at 5 s, with 0.3–1.1% mean edge
+      strain). It still drifts most during sustained strong gusts (&gt; 3 m/s) on
       pinned hanging cloth.
     </p>
     <table class="compare-table">
@@ -120,7 +125,7 @@
       </thead>
       <tbody>
         <tr><th scope="row">Work per frame</th><td>~40 Newton steps, ~3,000 conjugate-gradient steps</td><td>One pass, 16 multigrid V-cycle blocks (4 levels)</td></tr>
-        <tr><th scope="row">Apple Silicon WebGPU</th><td>—</td><td>~10–18 ms</td></tr>
+        <tr><th scope="row">Apple Silicon WebGPU</th><td>—</td><td>~13–24 ms</td></tr>
         <tr><th scope="row">Your GPU</th><td>—</td><td id="stat-step-table">measured above</td></tr>
       </tbody>
     </table>

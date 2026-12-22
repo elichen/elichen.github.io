@@ -14,6 +14,8 @@
 // MLP kernels keep a tile of ROWS rows in workgroup memory and give each of the 128 threads one
 // output column. Edge lists are CSR (grouped by receiver).
 
+import { SelfContact } from './self-contact.js';
+
 const ROWS = 16;
 const L = 128;
 const SLOTS = 4; // position ring: x_{t-2}, x_{t-1}, x_t, x_{t+1}
@@ -21,13 +23,6 @@ const MAX_GRIPS = 15;
 const MAX_GRIP_K = 4;
 const UP_K = 4;
 const DOWN_K = 9;
-const VF_K = 6;
-const VF_ITERS = 5;
-const VF_H_SEP = 0.005;
-const VF_DETECT_R = 0.016;
-const VF_SOR = 0.6;
-const VF_MAX_STEP = 0.0025;
-const VF_SCALE = 1000000.0;
 
 // ---------------------------------------------------------------- graph (mirrors mgn_v2.graph_tables)
 
@@ -276,7 +271,6 @@ export class ClothEngine {
     const WK = meta.world_k;
     const maxEw = n * WK;
     const maxE = Math.max(...this.graph.map((g) => g.edges));
-    this.triCount = this.mesh.tris.length / 3;
     this.buf = {
       pos: mk(SLOTS * n * 16, S | CD | CS | GPUBufferUsage.VERTEX),
       kin: mk(n * 16, S | CD),
@@ -286,13 +280,6 @@ export class ClothEngine {
       rest: upload(rest),
       restMeta: upload(restMeta),
       tanIdx: upload(built.tanIdx),
-      tris: upload(this.mesh.tris),
-      triLo: mk(this.triCount * 16),
-      triHi: mk(this.triCount * 16),
-      vfPos: mk(n * 16),
-      vfList: mk(n * VF_K * 8),
-      vfDelta: mk(n * 16),
-      vfTouched: mk(n * 4, S | CS),
       nodeGeom: mk(n * 2 * 16),
       nodeFeats: mk(n * this.nodeIn * 4),
       scene: mk(64, GPUBufferUsage.UNIFORM | CD),
@@ -332,6 +319,7 @@ export class ClothEngine {
     d.queue.writeBuffer(this.buf.st, 0, new Uint32Array([this.head, 0, 0, 0]));
     this.setScene({ kb: 3e-6, mu: 0.5, wind: [0, 0, 0] });
     this.setObstacles({ spheres: [], capsules: [] });
+    this.contact = new SelfContact(this);
     await this.buildPipelines();
   }
 
@@ -358,7 +346,9 @@ const GRIP_SCALE = ${m.grip_scale};
 const CONTACT_D = ${m.contact_d};
 const FRAME_DT = ${m.frame_dt};
 const WIND_SCALE = ${m.wind_scale};
+const MAX_GRIP_STEP = 0.035;
 const G_DT2_Y = ${gDt2};
+const NY = ${this.mesh.ny}u;
 const VEL_MEAN = ${v3(s.vel_mean)};
 const VEL_STD = ${v3(s.vel_std)};
 const ACC_MEAN = ${v3(s.acc_mean)};
@@ -403,6 +393,48 @@ fn nearestObstacle(p: vec3f, base: u32) -> Hit {
     }
   }
   return best;
+}
+`;
+  }
+
+  // Where a gripper moves its vertex this frame (needs pos): at most the top speed of training, and slower
+  // as the threads at its fingers stretch from 40% to 100%, like a real gripper with limited force.
+  gripWGSL() {
+    return /* wgsl */ `
+fn gripStep(v: u32, h: u32) -> vec3f {
+  let x = pos[h * N + v].xyz;
+  var worst = 1.0;
+  if (v >= NY) { worst = max(worst, distance(x, pos[h * N + v - NY].xyz) / SPACING); }
+  if (v + NY < N) { worst = max(worst, distance(x, pos[h * N + v + NY].xyz) / SPACING); }
+  if (v % NY > 0u) { worst = max(worst, distance(x, pos[h * N + v - 1u].xyz) / SPACING); }
+  if (v % NY < NY - 1u) { worst = max(worst, distance(x, pos[h * N + v + 1u].xyz) / SPACING); }
+  let top = MAX_GRIP_STEP * clamp((2.0 - worst) / 0.6, 0.05, 1.0);
+  let d = kin[v].xyz - x;
+  return d * min(1.0, top / max(length(d), 1e-9));
+}
+`;
+  }
+
+  obstacleKWGSL() {
+    return /* wgsl */ `
+fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
+  if (k < 2u) {
+    let o = base + k * 8u;
+    if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
+    let c = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
+    let dv = p - c;
+    let dist = sqrt(dot(dv, dv) + 1e-20);
+    return Hit(dist - obs[o + 3u] - OBS_OFFSET, dv / dist, vec3f(0.0));
+  }
+  let o = base + 16u + (k - 2u) * 16u;
+  if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
+  let a = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
+  let b = vec3f(obs[o + 4u], obs[o + 5u], obs[o + 6u]);
+  let ab = b - a;
+  let tt = clamp(dot(p - a, ab) / (dot(ab, ab) + 1e-12), 0.0, 1.0);
+  let dq = p - (a + tt * ab);
+  let dist = sqrt(dot(dq, dq) + 1e-20);
+  return Hit(dist - obs[o + 3u] - OBS_OFFSET, dq / dist, vec3f(0.0));
 }
 `;
   }
@@ -616,7 +648,7 @@ var<workgroup> part: array<u32, 256>;
 
   // Pass 2 of node encoding: pack all 52 node features into nodeFeats. (8 storage bufs + 2 uniforms)
   srcNodeFeats() {
-    return `${this.common()}${this.obstacleWGSL()}
+    return `${this.common()}${this.obstacleWGSL()}${this.gripWGSL()}
 @group(0) @binding(0) var<storage, read> pos: array<vec4f>;
 @group(0) @binding(1) var<storage, read> st: St;
 @group(0) @binding(2) var<storage, read> kin: array<vec4f>;
@@ -675,7 +707,7 @@ fn writeNear(q0: u32, nr: Near, x0: vec3f, h: u32) {
   outF[o + 6u] = select(1.0, 0.0, isHeld);
   outF[o + 7u] = select(0.0, 1.0, isHeld);
   var k = vec3f(0.0);
-  if (isHeld) { k = (kin[row].xyz - x0) / VEL_STD; }
+  if (isHeld) { k = gripStep(row, h) / VEL_STD; }
   outF[o + 8u] = k.x; outF[o + 9u] = k.y; outF[o + 10u] = k.z;
   outF[o + 11u] = clamp((x0.y - OBS_OFFSET) / D_CLIP, -0.5, 1.0);
   let hit = nearestObstacle(x0, 0u);
@@ -954,7 +986,7 @@ ${hasW ? `@group(0) @binding(4) var<storage, read> wRow: array<u32>;
 
   srcDecode() {
     const o = this.off;
-    return `${this.common()}${this.obstacleWGSL()}${this.tiles()}
+    return `${this.common()}${this.obstacleWGSL()}${this.gripWGSL()}${this.tiles()}
 @group(0) @binding(0) var<storage, read> W: array<f32>;
 @group(0) @binding(1) var<storage, read> V: array<f32>;
 @group(0) @binding(2) var<storage, read_write> pos: array<vec4f>;
@@ -993,362 +1025,18 @@ ${hasW ? `@group(0) @binding(4) var<storage, read> wRow: array<u32>;
         let hit = nearestObstacleK(q, 48u, k);
         if (hit.d < 0.0) { p -= hit.d * hit.n; }
       }
-      if (held[row] != 0u) { p = kin[row].xyz; }
+      if (held[row] != 0u) { p = x0 + gripStep(row, h); }
       pos[nextSlot(h) * N + row] = vec4f(p, 1.0);
     }
   }
 }
-
-fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
-  if (k < 2u) {
-    let o = base + k * 8u;
-    if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
-    let c = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
-    let dv = p - c;
-    let dist = sqrt(dot(dv, dv) + 1e-20);
-    return Hit(dist - obs[o + 3u] - OBS_OFFSET, dv / dist, vec3f(0.0));
-  }
-  let o = base + 16u + (k - 2u) * 16u;
-  if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
-  let a = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
-  let b = vec3f(obs[o + 4u], obs[o + 5u], obs[o + 6u]);
-  let ab = b - a;
-  let tt = clamp(dot(p - a, ab) / (dot(ab, ab) + 1e-12), 0.0, 1.0);
-  let dq = p - (a + tt * ab);
-  let dist = sqrt(dot(dq, dq) + 1e-20);
-  return Hit(dist - obs[o + 3u] - OBS_OFFSET, dq / dist, vec3f(0.0));
-}`;
+${this.obstacleKWGSL()}`;
   }
 
   srcAdvance() {
     return `${this.common()}
 @group(0) @binding(0) var<storage, read_write> st: St;
 @compute @workgroup_size(1) fn main() { st.head = nextSlot(st.head); }`;
-  }
-
-  // ---- Verlet-safe GPU vertex-face self-contact projection (runs between decode and advance)
-
-  vfGeomWGSL() {
-    const vfEx2 = (2.1 * this.meta.spacing) ** 2;
-    return /* wgsl */ `
-const TRI_COUNT = ${this.triCount}u;
-const VF_K = ${VF_K}u;
-const VF_H_SEP = ${VF_H_SEP};
-const VF_H2 = ${VF_H_SEP * VF_H_SEP};
-const VF_DETECT_R = ${VF_DETECT_R};
-const VF_DETECT_R2 = ${VF_DETECT_R * VF_DETECT_R};
-const VF_EX2 = ${vfEx2};
-const VF_SOR = ${VF_SOR};
-const VF_MAX_STEP = ${VF_MAX_STEP};
-const VF_SCALE = ${VF_SCALE};
-struct ClosestTri { pt: vec3f, bary: vec3f };
-fn closestPointOnTri(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> ClosestTri {
-  let ab = b - a;
-  let ac = c - a;
-  let ap = p - a;
-  let d1 = dot(ab, ap);
-  let d2 = dot(ac, ap);
-  if (d1 <= 0.0 && d2 <= 0.0) { return ClosestTri(a, vec3f(1.0, 0.0, 0.0)); }
-  let bp = p - b;
-  let d3 = dot(ab, bp);
-  let d4 = dot(ac, bp);
-  if (d3 >= 0.0 && d4 <= d3) { return ClosestTri(b, vec3f(0.0, 1.0, 0.0)); }
-  let vc = d1 * d4 - d3 * d2;
-  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-    let v = d1 / (d1 - d3);
-    return ClosestTri(a + v * ab, vec3f(1.0 - v, v, 0.0));
-  }
-  let cp = p - c;
-  let d5 = dot(ab, cp);
-  let d6 = dot(ac, cp);
-  if (d6 >= 0.0 && d5 <= d6) { return ClosestTri(c, vec3f(0.0, 0.0, 1.0)); }
-  let vb = d5 * d2 - d1 * d6;
-  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-    let w = d2 / (d2 - d6);
-    return ClosestTri(a + w * ac, vec3f(1.0 - w, 0.0, w));
-  }
-  let va = d3 * d6 - d5 * d4;
-  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-    let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    return ClosestTri(b + w * (c - b), vec3f(0.0, 1.0 - w, w));
-  }
-  let denom = 1.0 / (va + vb + vc);
-  let v = vb * denom;
-  let w = vc * denom;
-  return ClosestTri(a + ab * v + ac * w, vec3f(1.0 - v - w, v, w));
-}
-`;
-  }
-
-  srcVfInit() {
-    return `${this.common()}
-@group(0) @binding(0) var<storage, read> pos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> st: St;
-@group(0) @binding(2) var<storage, read_write> vfPos: array<vec4f>;
-@group(0) @binding(3) var<storage, read_write> vfTouched: array<u32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N) { return; }
-  vfPos[v] = pos[nextSlot(st.head) * N + v];
-  vfTouched[v] = 0u;
-}`;
-  }
-
-  srcVfBounds() {
-    return `${this.common()}${this.vfGeomWGSL()}
-@group(0) @binding(0) var<storage, read> pos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> st: St;
-@group(0) @binding(2) var<storage, read> tris: array<u32>;
-@group(0) @binding(3) var<storage, read_write> triLo: array<vec4f>;
-@group(0) @binding(4) var<storage, read_write> triHi: array<vec4f>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let ti = id.x;
-  if (ti >= TRI_COUNT) { return; }
-  let a = tris[3u * ti];
-  let b = tris[3u * ti + 1u];
-  let c = tris[3u * ti + 2u];
-  let h0 = st.head * N;
-  let h1 = nextSlot(st.head) * N;
-  let p0 = pos[h0 + a].xyz; let p1 = pos[h0 + b].xyz; let p2 = pos[h0 + c].xyz;
-  let q0 = pos[h1 + a].xyz; let q1 = pos[h1 + b].xyz; let q2 = pos[h1 + c].xyz;
-  let lo = min(min(p0, min(p1, p2)), min(q0, min(q1, q2))) - vec3f(VF_DETECT_R);
-  let hi = max(max(p0, max(p1, p2)), max(q0, max(q1, q2))) + vec3f(VF_DETECT_R);
-  triLo[ti] = vec4f(lo, 0.0);
-  triHi[ti] = vec4f(hi, 0.0);
-}`;
-  }
-
-  srcVfDetect() {
-    return `${this.common()}${this.vfGeomWGSL()}
-@group(0) @binding(0) var<storage, read> pos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> st: St;
-@group(0) @binding(2) var<storage, read> tris: array<u32>;
-@group(0) @binding(3) var<storage, read> triLo: array<vec4f>;
-@group(0) @binding(4) var<storage, read> triHi: array<vec4f>;
-@group(0) @binding(5) var<storage, read_write> vfList: array<vec2u>;
-@group(0) @binding(6) var<storage, read> rest: array<vec2f>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N) { return; }
-  let rv = rest[v];
-  let h0 = st.head * N;
-  let h1 = nextSlot(st.head) * N;
-  let x0v = pos[h0 + v].xyz;
-  let qv = pos[h1 + v].xyz;
-  let vlo = min(x0v, qv);
-  let vhi = max(x0v, qv);
-  var bestScore = array<f32, 6>(1e9, 1e9, 1e9, 1e9, 1e9, 1e9);
-  var bestTri = array<u32, 6>(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
-  var bestSide = array<f32, 6>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
-  for (var ti = 0u; ti < TRI_COUNT; ti++) {
-    let lo = triLo[ti].xyz;
-    let hi = triHi[ti].xyz;
-    if (vhi.x < lo.x || vlo.x > hi.x || vhi.y < lo.y || vlo.y > hi.y || vhi.z < lo.z || vlo.z > hi.z) { continue; }
-    let a = tris[3u * ti];
-    let b = tris[3u * ti + 1u];
-    let c = tris[3u * ti + 2u];
-    if (v == a || v == b || v == c) { continue; }
-    let da = rest[a] - rv;
-    let db = rest[b] - rv;
-    let dc = rest[c] - rv;
-    if (dot(da, da) <= VF_EX2 || dot(db, db) <= VF_EX2 || dot(dc, dc) <= VF_EX2) { continue; }
-    let x0a = pos[h0 + a].xyz; let x0b = pos[h0 + b].xyz; let x0c = pos[h0 + c].xyz;
-    let nf0 = cross(x0b - x0a, x0c - x0a);
-    let l0 = length(nf0);
-    if (l0 < 1e-8) { continue; }
-    let n0 = nf0 / l0;
-    let c0 = closestPointOnTri(x0v, x0a, x0b, x0c);
-    let sd0 = dot(x0v - c0.pt, n0);
-    let qa = pos[h1 + a].xyz; let qb = pos[h1 + b].xyz; let qc = pos[h1 + c].xyz;
-    let nf1 = cross(qb - qa, qc - qa);
-    let l1 = length(nf1);
-    if (l1 < 1e-8) { continue; }
-    let n1 = nf1 / l1;
-    let c1 = closestPointOnTri(qv, qa, qb, qc);
-    let dv1 = qv - c1.pt;
-    let sd1 = dot(dv1, n1);
-    var side = select(-1.0, 1.0, sd0 >= 0.0);
-    if (abs(sd0) < 1e-6) { side = select(-1.0, 1.0, sd1 >= 0.0); }
-    let sn1 = side * sd1;
-    let dLat = dv1 - sd1 * n1;
-    let lat2 = dot(dLat, dLat);
-    if (lat2 >= VF_DETECT_R2 || sn1 > VF_DETECT_R || sn1 < -0.025) { continue; }
-    let score = sn1 + select(0.0, 1.0, lat2 >= VF_H2);
-    var worst = 0u;
-    for (var k = 1u; k < VF_K; k++) { if (bestScore[k] > bestScore[worst]) { worst = k; } }
-    if (score < bestScore[worst]) {
-      bestScore[worst] = score;
-      bestTri[worst] = ti;
-      bestSide[worst] = side;
-    }
-  }
-  for (var k = 0u; k < VF_K; k++) {
-    vfList[v * VF_K + k] = vec2u(bestTri[k], bitcast<u32>(bestSide[k]));
-  }
-}`;
-  }
-
-  srcVfZero() {
-    return `${this.common()}
-@group(0) @binding(0) var<storage, read_write> vfDelta: array<i32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N) { return; }
-  let base = v * 4u;
-  vfDelta[base] = 0;
-  vfDelta[base + 1u] = 0;
-  vfDelta[base + 2u] = 0;
-  vfDelta[base + 3u] = 0;
-}`;
-  }
-
-  srcVfSolve() {
-    return `${this.common()}${this.vfGeomWGSL()}
-@group(0) @binding(0) var<storage, read> vfPos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> tris: array<u32>;
-@group(0) @binding(2) var<storage, read> held: array<u32>;
-@group(0) @binding(3) var<storage, read> vfList: array<vec2u>;
-@group(0) @binding(4) var<storage, read_write> vfDelta: array<atomic<i32>>;
-fn addDelta(idx: u32, dp: vec3f) {
-  let base = idx * 4u;
-  atomicAdd(&vfDelta[base], i32(round(dp.x * VF_SCALE)));
-  atomicAdd(&vfDelta[base + 1u], i32(round(dp.y * VF_SCALE)));
-  atomicAdd(&vfDelta[base + 2u], i32(round(dp.z * VF_SCALE)));
-  atomicAdd(&vfDelta[base + 3u], 1);
-}
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N) { return; }
-  let pv = vfPos[v].xyz;
-  let wv = select(1.0, 0.0, held[v] != 0u);
-  for (var k = 0u; k < VF_K; k++) {
-    let entry = vfList[v * VF_K + k];
-    let ti = entry.x;
-    if (ti == 0xFFFFFFFFu) { continue; }
-    let side = bitcast<f32>(entry.y);
-    let a = tris[3u * ti];
-    let b = tris[3u * ti + 1u];
-    let c = tris[3u * ti + 2u];
-    let pa = vfPos[a].xyz; let pb = vfPos[b].xyz; let pc = vfPos[c].xyz;
-    let nf = cross(pb - pa, pc - pa);
-    let l = length(nf);
-    if (l < 1e-8) { continue; }
-    let n = (nf / l) * side;
-    let ct = closestPointOnTri(pv, pa, pb, pc);
-    let dv = pv - ct.pt;
-    let sn = dot(dv, n);
-    let dLat = dv - sn * n;
-    let lat2 = dot(dLat, dLat);
-    if (lat2 >= VF_H2) { continue; }
-    let hEff = sqrt(max(0.0, VF_H2 - lat2));
-    let C = sn - hEff;
-    if (C >= 0.0) { continue; }
-    let wa = select(1.0, 0.0, held[a] != 0u);
-    let wb = select(1.0, 0.0, held[b] != 0u);
-    let wc = select(1.0, 0.0, held[c] != 0u);
-    let ba = ct.bary.x; let bb = ct.bary.y; let bc = ct.bary.z;
-    let denom = wv + wa * ba * ba + wb * bb * bb + wc * bc * bc + 1e-6;
-    let lam = min((-C / denom) * VF_SOR, VF_MAX_STEP);
-    if (wv > 0.0) { addDelta(v, (lam * wv) * n); }
-    if (wa > 0.0 && ba > 1e-5) { addDelta(a, (-lam * wa * ba) * n); }
-    if (wb > 0.0 && bb > 1e-5) { addDelta(b, (-lam * wb * bb) * n); }
-    if (wc > 0.0 && bc > 1e-5) { addDelta(c, (-lam * wc * bc) * n); }
-  }
-}`;
-  }
-
-  srcVfApply() {
-    return `${this.common()}${this.obstacleWGSL()}${this.vfGeomWGSL()}
-@group(0) @binding(0) var<storage, read_write> vfPos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> vfDelta: array<i32>;
-@group(0) @binding(2) var<storage, read> kin: array<vec4f>;
-@group(0) @binding(3) var<storage, read> held: array<u32>;
-@group(0) @binding(4) var<storage, read> obs: array<f32>;
-@group(0) @binding(5) var<storage, read_write> vfTouched: array<u32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N) { return; }
-  if (held[v] != 0u) {
-    vfPos[v] = vec4f(kin[v].xyz, 1.0);
-    return;
-  }
-  let base = v * 4u;
-  let cnt = vfDelta[base + 3u];
-  if (cnt <= 0) { return; }
-  vfTouched[v] = 1u;
-  var dp = vec3f(f32(vfDelta[base]), f32(vfDelta[base + 1u]), f32(vfDelta[base + 2u])) / (VF_SCALE * f32(cnt));
-  let dl = length(dp);
-  if (dl > VF_MAX_STEP) { dp *= VF_MAX_STEP / dl; }
-  var p = vfPos[v].xyz + dp;
-  let dt = p.y - OBS_OFFSET;
-  if (dt < 0.0) { p.y -= dt; }
-  let q = p;
-  for (var k = 0u; k < 4u; k++) {
-    let hit = nearestObstacleK(q, 48u, k);
-    if (hit.d < 0.0) { p -= hit.d * hit.n; }
-  }
-  vfPos[v] = vec4f(p, 1.0);
-}
-fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
-  if (k < 2u) {
-    let o = base + k * 8u;
-    if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
-    let c = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
-    let dv = p - c;
-    let dist = sqrt(dot(dv, dv) + 1e-20);
-    return Hit(dist - obs[o + 3u] - OBS_OFFSET, dv / dist, vec3f(0.0));
-  }
-  let o = base + 16u + (k - 2u) * 16u;
-  if (obs[o + 7u] <= 0.0) { return Hit(1e9, vec3f(0.0), vec3f(0.0)); }
-  let a = vec3f(obs[o], obs[o + 1u], obs[o + 2u]);
-  let b = vec3f(obs[o + 4u], obs[o + 5u], obs[o + 6u]);
-  let ab = b - a;
-  let tt = clamp(dot(p - a, ab) / (dot(ab, ab) + 1e-12), 0.0, 1.0);
-  let dq = p - (a + tt * ab);
-  let dist = sqrt(dot(dq, dq) + 1e-20);
-  return Hit(dist - obs[o + 3u] - OBS_OFFSET, dq / dist, vec3f(0.0));
-}`;
-  }
-
-  srcVfCommit() {
-    return `${this.common()}
-@group(0) @binding(0) var<storage, read_write> pos: array<vec4f>;
-@group(0) @binding(1) var<storage, read> st: St;
-@group(0) @binding(2) var<storage, read> vfPos: array<vec4f>;
-@group(0) @binding(3) var<storage, read> vfTouched: array<u32>;
-@group(0) @binding(4) var<storage, read> held: array<u32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let v = id.x;
-  if (v >= N || held[v] != 0u || vfTouched[v] == 0u) { return; }
-  let h = st.head;
-  let iPrev = prevSlot(h) * N + v;
-  let iCur = h * N + v;
-  let iNext = nextSlot(h) * N + v;
-  let oldX1 = pos[iPrev].xyz;
-  let oldX0 = pos[iCur].xyz;
-  let q = pos[iNext].xyz;
-  let p = vfPos[v].xyz;
-  let d = q - oldX0;
-  let vPrev = oldX0 - oldX1;
-  let corr = p - q;
-  let cl = length(corr);
-  var dStar = d;
-  var vPrevStar = vPrev;
-  if (cl > 1e-7) {
-    let nSep = corr / cl;
-    let vn = dot(d, nSep);
-    if (vn < 0.0) { dStar = d - vn * nSep; }
-    let vnPrev = dot(vPrev, nSep);
-    if (vnPrev < 0.0) { vPrevStar = vPrev - vnPrev * nSep; }
-    if (cl > 1e-4) {
-      dStar *= 0.85;
-      vPrevStar *= 0.85;
-    }
-  }
-  pos[iNext] = vec4f(p, 1.0);
-  pos[iCur] = vec4f(p - dStar, 1.0);
-  pos[iPrev] = vec4f((p - dStar) - vPrevStar, 1.0);
-}`;
   }
 
   // ---------------------------------------------------------------- pipelines
@@ -1388,13 +1076,7 @@ fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
       ['encNodes', this.srcEncodeNodes(), [this.W, b.nodeFeats, lv[0].v]],
       ['encWorld', this.srcEncodeEdges('world'), [this.W, b.pos, b.st, b.wSend, b.wRecv, b.ew]],
       ['decode', this.srcDecode(), [this.W, lv[0].v, b.pos, b.st, b.kin, b.held, b.obs, b.acc]],
-      ['vfInit', this.srcVfInit(), [b.pos, b.st, b.vfPos, b.vfTouched]],
-      ['vfBounds', this.srcVfBounds(), [b.pos, b.st, b.tris, b.triLo, b.triHi]],
-      ['vfDetect', this.srcVfDetect(), [b.pos, b.st, b.tris, b.triLo, b.triHi, b.vfList, b.rest]],
-      ['vfZero', this.srcVfZero(), [b.vfDelta]],
-      ['vfSolve', this.srcVfSolve(), [b.vfPos, b.tris, b.held, b.vfList, b.vfDelta]],
-      ['vfApply', this.srcVfApply(), [b.vfPos, b.vfDelta, b.kin, b.held, b.obs, b.vfTouched]],
-      ['vfCommit', this.srcVfCommit(), [b.pos, b.st, b.vfPos, b.vfTouched, b.held]],
+      ...this.contact.jobs(this),
       ['advance', this.srcAdvance(), [b.st]],
     ];
     this.graph.forEach((g, l) => {
@@ -1531,10 +1213,12 @@ fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
   encodeStep(enc) {
     const P = this.P;
     const pass = enc.beginComputePass();
-    const run = (name, x) => {
+    // x: a number of workgroups, or a buffer holding it (with its offset)
+    const run = (name, x, offset = 0) => {
       pass.setPipeline(P[name].pipeline);
       pass.setBindGroup(0, P[name].bind);
-      pass.dispatchWorkgroups(x);
+      if (typeof x === 'number') pass.dispatchWorkgroups(x);
+      else pass.dispatchWorkgroupsIndirect(x, offset);
     };
     const runW = (name) => {
       pass.setPipeline(P[name].pipeline);
@@ -1567,17 +1251,7 @@ fn nearestObstacleK(p: vec3f, base: u32, k: u32) -> Hit {
     }
     run('decode', tiles(n));
     if (this.selfContact) {
-      const vWg = Math.ceil(n / 64);
-      const tWg = Math.ceil(this.triCount / 64);
-      run('vfInit', vWg);
-      run('vfBounds', tWg);
-      run('vfDetect', vWg);
-      for (let it = 0; it < VF_ITERS; it++) {
-        run('vfZero', vWg);
-        run('vfSolve', vWg);
-        run('vfApply', vWg);
-      }
-      run('vfCommit', vWg);
+      this.contact.encode(run);
     }
     run('advance', 1);
     pass.end();

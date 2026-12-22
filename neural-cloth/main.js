@@ -1,7 +1,7 @@
 import { ClothEngine } from './cloth-engine.js';
 import { ClothRenderer, PALETTE, sub, add, scale, dot, cross, norm } from './cloth-render.js';
 
-const HF_MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/0c0da54bd57d7d507a1bb49dfe3545783acf78e6/neural-cloth/';
+const HF_MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/2e52c5133cf4dae299ae21ee1dfd2cefcf87e6a6/neural-cloth/';
 const MODEL_FILES = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? './' : HF_MODEL_FILES;
 
 const $ = (id) => document.getElementById(id);
@@ -44,6 +44,7 @@ const state = {
   target: [...TARGET],
   camSaved: null,         // the scene camera while compare mode frames a clip
   positions: null,        // CPU copy [n*4], refreshed asynchronously
+  lag: new Map(),         // vertex -> how far the cloth is from its gripper's target
   obstacles: { spheres: [], capsules: [] },
   script: null,
   inflight: 0,
@@ -138,6 +139,7 @@ async function loadScene(name) {
   const x = clothStart(scene);
   engine.setState(x, x);
   state.positions = null;
+  state.lag = new Map();
   state.obstacles = { spheres: [...(scene.obstacles?.spheres || [])], capsules: [...(scene.obstacles?.capsules || [])] };
   engine.setObstacles(state.obstacles, state.obstacles);
   state.script = scene.script ? { ...scene.script, anchors: null } : null;
@@ -202,8 +204,10 @@ function solids() {
   for (const s of state.obstacles.spheres) out.push({ kind: 'sphere', a: s.c, r: s.r, color: PALETTE.obstacle });
   for (const c of state.obstacles.capsules) out.push({ kind: 'capsule', a: c.a, b: c.b, r: c.r, color: PALETTE.obstacle });
   for (const g of state.grips) {
-    out.push({ kind: 'sphere', a: g.target, r: 0.011, color: PALETTE.gripper });
-    out.push({ kind: 'capsule', a: add(g.target, [0, 0.012, 0]), b: add(g.target, [0, 0.3, 0]), r: 0.0025, color: PALETTE.ink });
+    // the engine slows a gripper that would tear the cloth; draw it where it holds the cloth
+    const at = add(g.target, state.lag.get(g.vertex) ?? [0, 0, 0]);
+    out.push({ kind: 'sphere', a: at, r: 0.011, color: PALETTE.gripper });
+    out.push({ kind: 'capsule', a: add(at, [0, 0.012, 0]), b: add(at, [0, 0.3, 0]), r: 0.0025, color: PALETTE.ink });
   }
   return out;
 }
@@ -276,9 +280,12 @@ function bindPointer() {
   bindOrbitOnly(ui.solverCanvas);
   const c = ui.canvas;
   c.addEventListener('contextmenu', (e) => e.preventDefault());
+  let press = 0;   // changes on every press and release
   c.addEventListener('pointerdown', async (ev) => {
     c.setPointerCapture(ev.pointerId);
+    const mine = ++press;
     await refreshPositions();
+    if (press !== mine) return;   // let go before the positions arrived: nothing to grab
     const ray = state.renderer.ray(ev.clientX, ev.clientY);
     // clicking an existing gripper grabs (or unpins) it
     let grip = null;
@@ -314,6 +321,7 @@ function bindPointer() {
     }
   });
   const end = (ev) => {
+    press++;
     if (state.drag) {
       const g = state.drag.grip;
       if (ev.shiftKey) g.pinned = true;
@@ -545,7 +553,12 @@ function setPaused(p) {
 let refreshing = null;
 function refreshPositions() {
   if (!refreshing) {
-    refreshing = state.engine.readPositions().then((p) => { state.positions = p; refreshing = null; });
+    const held = state.grips.map((g) => ({ vertex: g.vertex, target: [...g.target] }));
+    refreshing = state.engine.readPositions().then((p) => {
+      state.positions = p;
+      state.lag = new Map(held.map((g) => [g.vertex, sub(vertexPos(g.vertex), g.target)]));
+      refreshing = null;
+    });
   }
   return refreshing;
 }
