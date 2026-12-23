@@ -8,3 +8,9 @@ export function legs(mujoco, m, d, wasm) {
     const b = fs.readFileSync('policy/walk.bin');
     return new Walker(mujoco, m, d, meta, new WasmPolicy(engine, new Float32Array(b.buffer, b.byteOffset, b.length / 4)));
 }
+// the brain's grooming neurons and the eyes' bristle neurons, from the cord's file (as worker.js does)
+export function withGrooming(neurons) {
+    const f = `${process.env.CORD}/cord.json`, c = process.env.CORD && fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {};
+    if (c.groom) neurons.groom = { cells: c.groom, bristles: c.eye_bristles };
+    return neurons;
+}

@@ -1,5 +1,5 @@
 // Runs the brain + nerve cord model and the fly's day (day.js) together, paced to real time, and posts spikes and the world to the page.
-// In: {type: 'swat', side} | {type: 'food', x, y} | {type: 'reset'} | {type: 'pause', on} | {type: 'slow', on}
+// In: {type: 'wave', side} | {type: 'food', x, y} | {type: 'dust'} | {type: 'reset'} | {type: 'pause', on} | {type: 'slow', on}
 import loadMujoco from 'https://cdn.jsdelivr.net/npm/@mujoco/mujoco@3.14.0/mujoco.js';
 import { Day } from './day.js';
 import { WasmPolicy } from './walker.js';
@@ -7,7 +7,7 @@ import { loadCord, CordWalker } from './cord.js';
 import { Flyer } from './flyer.js';
 import { addThings } from './things.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f316bb617e6b9844eb289d71bc528578d31f7ace/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e64f37e9154ed56de609d27bf304e20c10839598/fly-brain/';
 
 const BUDGET = 25, STEP = 1e-4, SLOW = 0.02, BLUR = 12, BLUR_EVERY = 2;
 let timeScale = 1, wings = [], ring = null, ringAt = 0, ctrlCount = 0;
@@ -44,6 +44,7 @@ async function load() {
     cordCells = Uint32Array.from(cj.index); inCord = new Uint8Array(n); for (const i of cordCells) inCord[i] = 1; usual = new Float32Array(cordCells.length);
     const walker = new CordWalker(mujoco, m, d, wm, loadCord(fresh(), new Uint8Array(cb)));
     const flyer = new Flyer(mujoco, m, d, fm, new WasmPolicy(fresh(), new Float32Array(fp), [104, 256, 2, 12]));
+    if (cj.groom) neurons.groom = { cells: cj.groom, bristles: cj.eye_bristles };
     day = new Day(mujoco, m, d, walker, flyer, w, neurons, (Math.random() * 2 ** 32) >>> 0);
     day.newDay();
     const body = n2 => mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY.value, n2), wb = [body('walker/wing_left'), body('walker/wing_right')];
@@ -59,8 +60,8 @@ async function load() {
         }
         ringAt = (ringAt + 1) % BLUR;
     };
-    postMessage({ type: 'body', ...describe(mujoco, m), wings, blurCopies: BLUR, pattern: fm.pattern });
-    postMessage({ type: 'cord', cells: cordCells });
+    postMessage({ type: 'body', ...describe(mujoco, m), wings, blurCopies: BLUR, pattern: fm.pattern, dust: { geom: day.dust.geom, at: day.dust.at } });
+    postMessage({ type: 'cord', cells: cordCells, groom: cj.groom || [] });
     postMessage({ type: 'ready', n });
     restart();
     tick();
@@ -70,7 +71,7 @@ function describe(mujoco, m) {
     const geoms = [], meshes = {};
     for (let g = 0; g < m.ngeom; g++) {
         const name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM.value, g);
-        if (m.geom_group[g] > 2 || m.geom_type[g] === 0 || name === 'looming') continue;   // the dodge test's sphere, parked under the table in the model; the page draws its own swatter
+        if (m.geom_group[g] > 2 || m.geom_type[g] === 0 || name === 'looming') continue;   // the dodge test's sphere, parked under the table in the model; the page draws the visitor's hand
         const mat = m.geom_matid[g];
         const rgba = mat >= 0 ? Array.from(m.mat_rgba.slice(4 * mat, 4 * mat + 4)) : Array.from(m.geom_rgba.slice(4 * g, 4 * g + 4));
         const mesh = m.geom_type[g] === 7 ? m.geom_dataid[g] : -1;
@@ -130,10 +131,10 @@ function tick() {
         const d = day.data, xpos = Float64Array.from(d.geom_xpos), xmat = Float64Array.from(d.geom_xmat), blur = ring.slice(), L = day.life;
         const flapping = L.mode === 'launch' || L.mode === 'fly' || L.mode === 'descend';
         postMessage({ type: 'spikes', spikes, cord, t: now(), speed, spikeRate, xpos, xmat, fly: day.F.position(),
-            mode: L.mode, perched: L.mode === 'walk' && L.floor > 0, hunger: day.hunger, bored: day.bored, goal: day.goal && { x: day.goal.x, y: day.goal.y, why: day.goal.why }, eating: !!day.eating,
-            foods: day.foods.map(f => [f.x, f.y, f.r, f.amount]), object: day.object && { at: day.object.at, normal: day.object.normal, hit: day.object.hit },
-            rates: { oDN1: day.oDN1.rate, GF: Math.max(day.gfL.rate, day.gfR.rate), slow: Math.max(day.slowL.rate, day.slowR.rate), MN9: day.mouth.MN9.rate, dnL: day.dnL.rate, dnR: day.dnR.rate },
-            counts: { putBacks: day.putBacks || 0, getUps: day.getUps || 0, jumps: day.jumps || 0, hits: day.hits || 0 }, blur: timeScale === 1 && flapping ? blur : null, slow: timeScale < 1, flapping, wingHz: day.F.freq }, [spikes.buffer, xpos.buffer, xmat.buffer, blur.buffer]);
+            mode: L.mode, perched: L.mode === 'walk' && L.floor > 0, hunger: day.hunger, bored: day.bored, goal: day.goal && { x: day.goal.x, y: day.goal.y, why: day.goal.why }, eating: !!day.eating, cleaning: !!day.grooming, heading: L.heading(), dust: Uint8Array.from(day.dust.born, b => b >= 0),
+            foods: day.foods.map(f => [f.x, f.y, f.r, f.amount]), hand: day.object && { at: day.object.at, axes: day.object.axes },
+            rates: { oDN1: day.oDN1.rate, GF: day.GF.rate, slow: Math.max(day.slowL.rate, day.slowR.rate), MN9: day.mouth.MN9.rate, dnL: day.dnL.rate, dnR: day.dnR.rate, groom: day.groom.reduce((s, g) => s + g.rate, 0) / (day.groom.length || 1) },
+            counts: { putBacks: day.putBacks || 0, getUps: day.getUps || 0, jumps: day.jumps || 0, grooms: day.grooms || 0 }, blur: timeScale === 1 && flapping ? blur : null, slow: timeScale < 1, flapping, wingHz: day.F.freq }, [spikes.buffer, xpos.buffer, xmat.buffer, blur.buffer]);
     }
     if (behind) soon.port2.postMessage(0); else setTimeout(tick, 8);
 }
@@ -142,8 +143,9 @@ onmessage = e => {
     const m = e.data;
     if (!w) return;
     dirty = true;
-    if (m.type === 'swat' && !day.object) day.swat(m.side);   // one at a time: a second click must not teleport the swatter
+    if (m.type === 'wave' && !day.object) day.wave(m.side);   // one at a time: a second click must not teleport the hand
     if (m.type === 'food') day.addFood(m.x, m.y);
+    if (m.type === 'dust') day.throwDust();
     if (m.type === 'slow') { timeScale = m.on ? SLOW : 1; samples = []; restart(); }
     if (m.type === 'pause') { paused = m.on; samples = []; restart(); }
     if (m.type === 'reset') { day.newDay(); samples = []; restart(); }

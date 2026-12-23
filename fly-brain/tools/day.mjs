@@ -1,31 +1,34 @@
 // A fly's day, no page: what it does and how often the handovers fail.
-//   node tools/day.mjs <full body dir> [sim seconds] [seed] [swat every s]      NUMB=1: without the body's sensory neurons
+//   node tools/day.mjs <full body dir> [sim seconds] [seed] [wave every s]      NUMB=1: without the body's sensory neurons
 //   CORD=<dir with cord.bin>: the nerve cord moves the legs; CORD=policy: flybody's walking policy does
 import fs from 'node:fs'; import zlib from 'node:zlib'; import loadMujoco from '@mujoco/mujoco';
-import { WasmPolicy } from '../walker.js'; import { legs } from './legs.mjs';
+import { WasmPolicy } from '../walker.js'; import { legs, withGrooming } from './legs.mjs';
 import { Flyer } from '../flyer.js';
 import { Day, FOODS } from '../day.js';
 import { addThings, BOUNDS } from '../things.js';
-const dir=process.argv[2],T=+(process.argv[3]||120),seed=+(process.argv[4]||1),swatEvery=+(process.argv[5]||0);
+const dir=process.argv[2],T=+(process.argv[3]||120),seed=+(process.argv[4]||1),waveEvery=+(process.argv[5]||0);
 const mujoco=await loadMujoco(); const vfs=new mujoco.MjVFS();
 for(const f of fs.readdirSync(`${dir}/meshes`)) vfs.addBuffer(f,new Uint8Array(fs.readFileSync(`${dir}/meshes/${f}`)));
 const m=mujoco.MjModel.from_xml_string(process.env.FLAT?fs.readFileSync(`${dir}/fly.xml`,'utf8'):addThings(fs.readFileSync(`${dir}/fly.xml`,'utf8')),vfs); const d=new mujoco.MjData(m); // FLAT=1: nothing on the table
-const wasm=await WebAssembly.compile(fs.readFileSync('engine.wasm')),bytes=zlib.gunzipSync(fs.readFileSync('model/banc.gz')),n=JSON.parse(fs.readFileSync('model/neurons.json'));
+const wasm=await WebAssembly.compile(fs.readFileSync('engine.wasm')),bytes=zlib.gunzipSync(fs.readFileSync('model/banc.gz')),n=JSON.parse(fs.readFileSync('model/neurons.json'));withGrooming(n);
 const load=(p,shape)=>{const b=fs.readFileSync(p);const e=new WebAssembly.Instance(wasm).exports;return new WasmPolicy(e,new Float32Array(b.buffer,b.byteOffset,b.length/4),shape);};
 const W=legs(mujoco,m,d,wasm);
 const F=new Flyer(mujoco,m,d,JSON.parse(fs.readFileSync('policy/fly.json')),load('policy/fly.bin',[104,256,2,12]));
 const b=new WebAssembly.Instance(wasm).exports;const p=b.alloc(bytes.length);new Uint8Array(b.memory.buffer,p,bytes.length).set(bytes);b.init(p,bytes.length,seed);
 const D=new Day(mujoco,m,d,W,F,b,n,seed*7919);
 if(process.env.HELPLESS)D.helpless=true; if(process.env.NUMB)D.numb=true; // the body's sensory neurons stay silent
-if(process.env.SWATTEST){ // the swat table: per side and speed, standing fly; NOJUMP=1 is the control with the giant fiber's jump off
-  const trials=+process.env.SWATTEST; D.noJump=!!process.env.NOJUMP;
-  for(const [name,side] of [['above',0],['left',1.2],['right',-1.2]])for(const sp of [30,40,60,90]){let hits=0,jumps=0,fast=0,lat=[],gf=[];
-    for(let i=0;i<trials;i++){D.hits=0;D.hunger=0;D.bored=0;D.reset(-12,-16,D.rnd()*6.28);D.calm();const t0=D.t;while(D.t<t0+.8){D.goal=null;D.bored=0;D.step();}D.goal=null;D.bored=0;D.jumps=0;D.fastJumps=0;D.swat(side,30,sp,3);const t1=D.t;let fired=null,mg=0;while(D.object){D.step();mg=Math.max(mg,D.GF.rate);if(fired===null&&D.jumps)fired=D.t-t1;}hits+=D.hits;if(D.jumps)jumps++;if(D.fastJumps)fast++;if(fired!==null)lat.push(fired/(30/sp));gf.push(mg);}
-    console.log(`${name} ${sp} cm/s: jumped ${jumps}/${trials} (fast ${fast}), hit ${hits}/${trials}, jump at ${lat.length?(lat.reduce((a,b)=>a+b)/lat.length).toFixed(2):'-'} of the way, peak GF ${(gf.reduce((a,b)=>a+b)/trials).toFixed(0)} Hz`);}
+if(process.env.WAVETEST){ // the hand table: per side and speed, a standing fly, far from the things on the table. How far the hand still is when the fly leaves the table, and how near it ever comes
+  const trials=+process.env.WAVETEST,mean=a=>a.length?a.reduce((x,y)=>x+y)/a.length:NaN;
+  for(const [name,side] of [['front',0],['left',1.2],['right',-1.2]])for(const sp of [15,30,45,60]){let jumps=0,fast=0,touched=0,gone=[],near=[];
+    for(let i=0;i<trials;i++){D.hunger=0;D.bored=0;D.dust.clear();D.reset(-80,-60,D.rnd()*6.28);D.calm();const t0=D.t;while(D.t<t0+.8){D.goal=null;D.bored=0;D.step();}D.goal=null;D.bored=0;D.jumps=D.fastJumps=D.touched=0;D.wave(side,sp);let off=null,min=99;
+      while(D.object){D.bored=0;D.step();const o=D.object;if(!o)break;const q=F.position();min=Math.min(min,Math.hypot(...q.map((v,k)=>v-o.at[k])));if(off===null&&D.life.mode==='launch')off=o.s;}
+      if(D.jumps)jumps++;if(D.fastJumps)fast++;touched+=D.touched;if(off!==null)gone.push(off);near.push(min);}
+    console.log(JSON.stringify({side:name,speed:sp,trials,jumped:jumps,fast,left:gone.length,touched,handAt:+mean(gone).toFixed(1),nearest:+mean(near).toFixed(1),least:+Math.min(...near).toFixed(1)}));}
   process.exit(0);
 }
 for(const [x,y] of FOODS)D.addFood(x,y);
-let last='',next=swatEvery||1e9,t0=performance.now(),meals=0,was=null,flights=0,time={};
+if(process.env.NODUST)D.throwDust=()=>{};   // landings stir up no dust
+let last='',next=waveEvery||1e9,t0=performance.now(),meals=0,was=null,flights=0,time={};
 const log=s=>console.log(D.t.toFixed(2).padStart(7),s);
 // insideBounds_s: time inside the cylinder round a thing: next to it, on it, or (FLAT=1) through it
 const PICS=BOUNDS;let inPics=0,inPicsAt=[];
@@ -33,7 +36,6 @@ let pb=0,trace=[],spk={},perch=0;while(D.t<T){{const q=F.position();if(PICS.some
   if(l.mode!==before){log(`${before} -> ${l.mode} at ${F.position().map(x=>x.toFixed(1))} up ${l.up().toFixed(2)} goal ${D.goal?D.goal.why:'-'} hunger ${D.hunger.toFixed(2)}`);if(l.mode==='launch')flights++;}
   const g=(D.goal?D.goal.why:'-')+(D.eating?' eating':'');if(g!==last){log(`wish ${g} oDN1 ${D.oDN1.rate.toFixed(1)} MN9 ${D.mouth.MN9.rate.toFixed(1)} hunger ${D.hunger.toFixed(2)}`);last=g;}
   if(D.eating&&!was)meals++;was=D.eating;
-  if(D.t>next){next+=swatEvery;D.swat([0,1.2,-1.2][Math.floor(D.rnd()*3)]);log(`SWAT in ${l.mode}`);}
-  if(D.lastSwat){log(`swat ${D.lastSwat}, GF ${D.GF.rate.toFixed(0)}`);D.lastSwat=null;}
+  if(D.t>next){next+=waveEvery;D.wave([0,1.2,-1.2][Math.floor(D.rnd()*3)]);log(`WAVE in ${l.mode}`);}
 }
-console.log(JSON.stringify({T,flights,meals,food:D.foods.length,hunger:+D.hunger.toFixed(2),putBacks:D.putBacks||0,getUps:D.getUps||0,jumps:D.jumps||0,hits:D.hits||0,aborts:D.life.aborts,calms:D.calms||0,insideBounds_s:inPics/1000,inPicsAt,onThings_s:+perch.toFixed(1),time:Object.fromEntries(Object.entries(time).map(([k,v])=>[k,+v.toFixed(1)])),spikesPerS:Object.fromEntries(Object.entries(spk).map(([k,v])=>[k,Math.round(v/time[k])])),speed:+(T/((performance.now()-t0)/1000)).toFixed(2)}));
+console.log(JSON.stringify({T,flights,meals,food:D.foods.length,hunger:+D.hunger.toFixed(2),putBacks:D.putBacks||0,getUps:D.getUps||0,searches:D.searches||0,grooms:D.grooms||0,wiped:D.dust.wiped,jumps:D.jumps||0,touched:D.touched||0,calms:D.calms||0,insideBounds_s:inPics/1000,inPicsAt,onThings_s:+perch.toFixed(1),time:Object.fromEntries(Object.entries(time).map(([k,v])=>[k,+v.toFixed(1)])),spikesPerS:Object.fromEntries(Object.entries(spk).map(([k,v])=>[k,Math.round(v/time[k])])),speed:+(T/((performance.now()-t0)/1000)).toFixed(2)}));

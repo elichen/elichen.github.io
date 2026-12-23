@@ -11,11 +11,12 @@ let worst = 0;
 ref.feel.forEach((legs, t) => {
     const f = new Float32Array(66);
     legs.forEach((x, k) => { f.set(x, 11 * k); f[11 * k + 10] = Math.abs(x[7]); });
-    const u = cord.step(f, ...ref.cmd[t]);
+    const [speed, turn, ...g] = ref.cmd[t], u = cord.step(f, speed, turn, g);
     for (let i = 0; i < 48; i++) worst = Math.max(worst, Math.abs(u[i] - ref.u[t][i]));
 });
 console.log(worst < 1e-4 ? 'PASS' : 'FAIL', `largest difference in a muscle command over 40 steps: ${worst.toExponential(1)}`);
 let t0 = performance.now(); for (let i = 0; i < 500; i++) cord.step(new Float32Array(66), 2, 0);
+cord.step(new Float32Array(66), 0, 0, new Float32Array(16));
 console.log(`cord: ${(performance.now() - t0).toFixed(0)} ms of computing per simulated second`);
 const mujoco = await loadMujoco(), vfs = new mujoco.MjVFS();
 for (const f of fs.readdirSync('body/meshes')) vfs.addBuffer(f, new Uint8Array(fs.readFileSync(`body/meshes/${f}`)));

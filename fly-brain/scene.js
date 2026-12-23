@@ -90,18 +90,3 @@ export function sugarDrop() {
     m.castShadow = true;
     return m;
 }
-
-// the swatter: a handle and a square of mesh
-export function swatter(radius) {
-    const c = document.createElement('canvas'); c.width = c.height = 128;
-    const g = c.getContext('2d'); g.fillStyle = '#b42a2a'; g.fillRect(0, 0, 128, 128);
-    g.globalCompositeOperation = 'destination-out';
-    for (let x = 4; x < 128; x += 8) for (let y = 4; y < 128; y += 8) { g.beginPath(); g.arc(x, y, 2.4, 0, 7); g.fill(); }
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const group = new THREE.Group();
-    const head = new THREE.Mesh(new THREE.PlaneGeometry(2 * radius, 2 * radius), new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.6 }));
-    head.castShadow = true;
-    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 34), std('#d4c9b4', 0.4)); stick.position.set(0, -radius - 17, 0); stick.castShadow = true;
-    group.add(head, stick); group.visible = false;
-    return group;
-}

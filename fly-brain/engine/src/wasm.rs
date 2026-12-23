@@ -43,6 +43,11 @@ pub extern "C" fn set_adaptation(step_mv: f64, tau_ms: f64) {
 }
 
 #[no_mangle]
+pub extern "C" fn link(from: usize, to: usize, steps: usize) {
+    brain().link(from, to, steps);
+}
+
+#[no_mangle]
 pub extern "C" fn set_silenced(i: usize, s: bool) {
     brain().set_silenced(i, s);
 }

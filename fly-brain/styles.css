@@ -97,8 +97,6 @@ i.meter b { display: block; height: 100%; width: 0; background: var(--meter); }
 button { font: 14px var(--sans); padding: 5px 11px; border: 1px solid var(--hairline); border-radius: 4px; background: #fff; color: var(--ink); cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--ink-3); }
 button:disabled { opacity: 0.45; cursor: default; }
-[data-swat] { border-color: var(--accent); color: var(--accent); }
-[data-swat]:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
 
 @media (max-width: 760px) {
@@ -114,10 +112,10 @@ button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); 
     .wants { display: none; }
     .glabel { display: none; }
     button { padding: 4px 8px; font-size: 13px; }
-    .hint { bottom: 142px; }
-    .onward { margin-bottom: 186px; }
+    .hint { bottom: 190px; }
+    .onward { margin-bottom: 232px; }
     .console { z-index: 3; }
-    .rooms { padding-bottom: 170px; }
+    .rooms { padding-bottom: 210px; }
     body[data-room="brain"] .room[data-room="brain"] { margin-top: 0; }
 }
 

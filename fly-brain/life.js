@@ -1,51 +1,52 @@
 // One fly's whole day on one body: walk (flybody's walking policy), take off, fly (flybody's flight policy), land, walk again.
 // The two policies are unchanged and neither was trained for the handovers. The handovers are stated rules, here:
-// takeoff = the legs rear the body up with the wings shut and the feet where they stand, then push while the flight policy runs the wings
-// on a path that starts at the fly's own pose and blends into cruise. It cannot catch a level body (tools/catch.mjs: from 10 deg nose-up yes, from 0 no).
-// A fly that is not nose-up after the rear-up does not launch. Landing = the path sinks to the floor, slows, legs reach out;
-// on first touch the wings shut and the walking policy takes over.
+// takeoff = the jump muscles of the middle legs push the fly off the table, from the posture it stands in; then the flight policy runs the wings.
+// Until the fly is level, the path moves with the body: the policy gets a posture and a speed to reach, and no place. (Asked to hold a path, it threw a tumbling fly over.)
+// Landing = the path sinks to the floor, slows, legs reach out; on first touch the wings shut and the walking policy takes over.
 import { CONTROL_DT as FLY_DT } from './flyer.js';
 import { CONTROL_DT as WALK_DT } from './walker.js';
 import { rightingMove, GET_UP } from './righting.js';
 
-// rear-up: `pre` s to pitch the body `angle` deg nose-up and lift it `lift` cm on the feet where they stand (rearPose); then the push (T, rise, t0, tp, amp; by random search)
-export const TAKEOFF = { pre: 0.0977, angle: 40, lift: 0.04, T: 0.0587, rise: 0.3675, t0: 0.0201, tp: 0.00535, amp: [0, 0.5462, 0.6799], minPitch: 12 };
-// the giant fiber's jump: a much shorter rear-up. Real flies have a slow voluntary takeoff and a fast escape too (von Reyn et al. 2014). In 35 ms the body gets to about 31 deg of the 65 asked.
-// tools/rear.mjs, takeoffs that flew: 40 deg in 98 ms 300 of 300; 65 deg in 35 ms 100 of 100; 80 deg in 20 ms 96 of 100
-export const ESCAPE = { pre: 0.035, angle: 65 };
+// The jump: two muscles of each middle leg. The jump muscle (TTM) extends the femur; the tibia's extensor (TLM) straightens the leg `lag` s later
+// (giant fiber to TTM 0.8 ms; to TLM 1.46 ms, Trimarchi & Schneiderman 1993). The force grows in a straight line for `rise` s: the time to the peak that
+// Zumstein et al. 2004 measured. The legs leave the table before the peak. femur, tibia: torque at the peak, dyn cm, fitted to the lift-off speeds of
+// Card & Dickinson 2008 (0.48 m/s escape, 0.28 m/s voluntary). wings: s to raise the wings first (their voluntary takeoffs: 35 ms; escapes: none).
+// damping: flybody gives a leg joint so much friction that this muscle could not extend it in 4 ms; during the push the middle legs have this share of it. Our choice.
+export const MUSCLE = { rise: 0.0082, lag: 0.0007, damping: 0.1, most: 0.012 };
+export const TAKEOFF = { wings: 0.035, femur: 1.1, tibia: 0.37 };
+export const ESCAPE = { wings: 0, femur: 3.4, tibia: 1.13 };
+const LEVEL = 0.1, TUCK = 0.03, SLOWS = 0.03;   // s: the path moves with the body; the legs fold; the speed of the jump fades into cruise
 // the path: fall from cruise at `rate` cm/s to `near` cm, still flying forward; brake to a hover over `slow` s, nose down to `pitch`; hold; sink to `floor` over `sink` s
 // rate: at 8 cm/s the flight policy lost control in 7 of 9 long descents and fell; at 3-5 cm/s, 0 of 28
 export const LANDING = { rate: 4, near: 0.8, slow: 0.5, hold: 0.1, sink: 0.6, pitch: 35, floor: 0.2, legs: 0.2, still: 0.5, wait: 1 };
 const CRUISE = -47.5 * Math.PI / 180, DEG = Math.PI / 180, WALK_H = 2e-4, FLY_H = 5e-5, CLIMB = 8;
 const smooth = x => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
-const det3 = M => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-const solve3 = (A, e) => { const D = det3(A); return [0, 1, 2].map(n => det3(A.map((row, r) => row.map((v, c) => (c === n ? e[r] : v)))) / D); };   // Cramer's rule
 
 export class Life {
-    constructor(mujoco, model, data, walker, flyer, takeoff = TAKEOFF, landing = LANDING) {
-        Object.assign(this, { mj: mujoco, model, data, W: walker, F: flyer, TO: takeoff, LA: landing });
+    constructor(mujoco, model, data, walker, flyer, landing = LANDING) {
+        Object.assign(this, { mj: mujoco, model, data, W: walker, F: flyer, LA: landing });
         const m = model, nm = j => mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT.value, j);
         const act = n => mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR.value, n);
         this.legs = [...Array(m.njnt).keys()].filter(j => /coxa|femur|tibia|tarsus/.test(nm(j) || '')).map(j => {
             const n = nm(j), p = m.jnt_qposadr[j];
             const pair = /T1/.test(n) ? 0 : /T2/.test(n) ? 1 : 2, a = act(n);
-            return { n, q: p, a, pair, leg: 2 * pair + (/left/.test(n) ? 0 : 1), coxa: /coxa/.test(n), tuck: m.qpos_spring[p] * 0.6, rest: m.qpos0[p], lo: a >= 0 ? m.actuator_ctrlrange[2 * a] : 0, hi: a >= 0 ? m.actuator_ctrlrange[2 * a + 1] : 0 };
+            return { n, q: p, a, pair, leg: 2 * pair + (/left/.test(n) ? 0 : 1), tuck: m.qpos_spring[p] * 0.6, rest: m.qpos0[p], lo: a >= 0 ? m.actuator_ctrlrange[2 * a] : 0, hi: a >= 0 ? m.actuator_ctrlrange[2 * a + 1] : 0 };
         }).filter(l => l.a >= 0);
         this.feet = ['T1', 'T2', 'T3'].flatMap(t => ['left', 'right'].map(s => mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY.value, `walker/claw_${t}_${s}`)));
         this.byLeg = this.feet.map((_, k) => this.legs.filter(l => l.leg === k));
-        this.scratch = new mujoco.MjData(m);   // for the kinematics of rearPose
+        const dof = n => m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT.value, n)], middle = this.legs.filter(l => l.pair === 1), all = [...Array(m.njnt).keys()].filter(j => /(coxa|femur|tibia|tarsus).*T2/.test(nm(j) || ''));   // the toes' joints too
+        this.jumper = {      // the middle legs: where the muscles pull, the motors that give way to them, and the friction of their joints
+            femur: ['left', 'right'].map(s => dof(`walker/femur_T2_${s}`)), tibia: ['left', 'right'].map(s => dof(`walker/tibia_T2_${s}`)),
+            motors: middle.filter(l => /\/(femur|tibia)_T2/.test(l.n)).map(l => l.a), dofs: all.map(j => m.jnt_dofadr[j]), friction: all.map(j => m.dof_damping[m.jnt_dofadr[j]]),
+        };
+        this.jumper.gain = this.jumper.motors.map(a => m.actuator_gainprm[a * (m.actuator_gainprm.length / m.nu)]);
         this.adhere = [...Array(m.nu).keys()].filter(a => /adhere_claw/.test(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_ACTUATOR.value, a)));
         this.touch = ['T1', 'T2', 'T3'].flatMap(t => ['left', 'right'].map(s => m.sensor_adr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SENSOR.value, `walker/touch_claw_${t}_${s}`)]));
-        // +1 if a bigger angle moves the foot away from the thorax, from the rest pose
-        const d = data, save = Float64Array.from(d.qpos);
-        for (let i = 0; i < m.nq; i++) d.qpos[i] = m.qpos0[i];
-        for (const l of this.legs) {
-            const claw = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY.value, `walker/claw_${['T1', 'T2', 'T3'][l.pair]}_${/left/.test(l.n) ? 'left' : 'right'}`);
-            const reach = v => { const o = d.qpos[l.q]; d.qpos[l.q] = o + v; mujoco.mj_forward(m, d); const z = d.xpos[3 * flyer.root + 2] - d.xpos[3 * claw + 2]; d.qpos[l.q] = o; return z; };
-            l.sign = reach(0.1) > reach(-0.1) ? 1 : -1;
-        }
-        d.qpos.set(save); mujoco.mj_forward(m, d);
-        this.mode = 'walk'; this.t = 0; this.aborts = 0;
+        // the wings at the top of their stroke, where a voluntary takeoff raises them
+        const S = new mujoco.MjData(m), tips = ['left', 'right'].map(s => m.jnt_bodyid[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT.value, `walker/wing_yaw_${s}`)]);
+        const high = p => { flyer.wing(p).forEach((v, i) => { S.qpos[flyer.wq[i]] = v; }); mujoco.mj_kinematics(m, S); return S.xipos[3 * tips[0] + 2] + S.xipos[3 * tips[1] + 2]; };
+        this.top = [...Array(50).keys()].map(i => i / 50).reduce((a, b) => (high(b) > high(a) ? b : a)); this.raised = flyer.wing(this.top); S.delete();
+        this.mode = 'walk'; this.t = 0;
         this.noContact = mujoco.mjtDisableBit.mjDSBL_CONTACT.value; this.contactOff = false;
         this.rnd = Math.random;            // Day passes its own, so that a seed repeats a day
         this.speed = 0; this.yaw = 0;      // what walking or flying is asked to do now
@@ -65,42 +66,10 @@ export class Life {
         if (q[f + 3] * r[0] + q[f + 4] * r[1] + q[f + 5] * r[2] + q[f + 6] * r[3] < 0) for (let i = 3; i < 7; i++) q[f + i] = -q[f + i];
     }
 
-    // Joint angles that pitch the body to `to` rad nose-up and lift it by `lift`, with every foot where it stands now: the same
-    // posture from any stance. (Fixed joint targets tipped the fly over whenever its middle feet stood behind its centre.)
-    // Damped least squares on each leg's 8 driven joints, with the kinematics on scratch data. Returns the change of each joint.
-    rearPose(to, lift) {
-        const { mj, model: m, data: d, scratch: S, legs, feet, byLeg } = this, b = this.F.root, angle = to + this.pitch();   // pitch() is negative nose-up
-        S.qpos.set(d.qpos); mj.mj_kinematics(m, S);
-        const at = () => {      // each foot from the thorax, in the thorax frame
-            const R = S.xmat, X = S.xpos;
-            return feet.map(c => { const v = [0, 1, 2].map(i => X[3 * c + i] - X[3 * b + i]); return [0, 1, 2].map(j => R[9 * b + j] * v[0] + R[9 * b + 3 + j] * v[1] + R[9 * b + 6 + j] * v[2]); });
-        };
-        const R = S.xmat, c = Math.cos(angle), sn = Math.sin(angle);
-        const want = at().map(r => { const v = [r[0] - lift * R[9 * b + 6], r[1] - lift * R[9 * b + 7], r[2] - lift * R[9 * b + 8]]; return [c * v[0] + sn * v[2], v[1], -sn * v[0] + c * v[2]]; });
-        const q0 = legs.map(l => d.qpos[l.q]), H = 1e-3;
-        for (let it = 0; it < 12; it++) {
-            mj.mj_kinematics(m, S);
-            const now = at(), J = byLeg.map(() => []);
-            for (let j = 0; j < 8; j++) {     // the legs do not move each other: one joint of every leg at a time
-                for (const g of byLeg) if (g[j]) S.qpos[g[j].q] += H;
-                mj.mj_kinematics(m, S);
-                const moved = at();
-                byLeg.forEach((g, k) => { if (g[j]) { J[k][j] = [0, 1, 2].map(i => (moved[k][i] - now[k][i]) / H); S.qpos[g[j].q] -= H; } });
-            }
-            byLeg.forEach((g, k) => {     // dq = J' (J J' + damping)^-1 (want - now), no more than 0.2 rad a round
-                const e = [0, 1, 2].map(i => want[k][i] - now[k][i]);
-                const A = [0, 1, 2].map(i => [0, 1, 2].map(n => g.reduce((s, _, j) => s + J[k][j][i] * J[k][j][n], i === n ? 1e-5 : 0)));
-                const y = solve3(A, e);
-                g.forEach((l, j) => { const dq = Math.max(-0.2, Math.min(0.2, J[k][j][0] * y[0] + J[k][j][1] * y[1] + J[k][j][2] * y[2])); S.qpos[l.q] = Math.max(l.lo, Math.min(l.hi, S.qpos[l.q] + dq)); });
-            });
-        }
-        return legs.map((l, i) => S.qpos[l.q] - q0[i]);
-    }
-
     startWalking() {
         const { W, F, data: d } = this, f = F.freeq;
         this.alignQuat([Math.cos(this.heading() / 2), 0, 0, Math.sin(this.heading() / 2)]);
-        this.model.opt.timestep = WALK_H;
+        this.grip(false); this.model.opt.timestep = WALK_H;
         Object.values(W.buf).forEach(b => b.fill(0)); W.nbuf = 0;
         W.setRef(d.qpos[f], d.qpos[f + 1], this.heading()); W.cord?.reset();
         // what the feet stand on: the table, or the flat top of something on it. The walking policy knows flat ground only, and measures its height from there.
@@ -109,19 +78,28 @@ export class Life {
         this.mode = 'walk'; this.t = 0;
     }
 
-    takeOff({ pre, angle } = this.TO) {
-        if (this.mode !== 'walk') return;
-        this.pre = pre; this.fast = pre <= ESCAPE.pre;
+    // `how` = TAKEOFF or ESCAPE. An escape while the wings of a voluntary takeoff still go up: the legs push at once (von Reyn et al. 2014: the spike's time picks the takeoff)
+    takeOff(how = TAKEOFF) {
+        if (this.mode !== 'walk' && !(this.mode === 'raise' && how.wings === 0)) return false;
+        this.how = how; this.fast = how.wings === 0;
         this.model.opt.timestep = FLY_H;
-        // the feet stay stuck while the body rears. The legs start from where they are: the walking policy's last commands are not a posture, and held, they drop the fly on its nose
-        this.from = this.legs.map(l => this.data.qpos[l.q]);
-        const turn = this.rearPose(angle * DEG, this.TO.lift);
-        this.to = this.legs.map((l, i) => Math.max(l.lo, Math.min(l.hi, this.from[i] + turn[i])));
-        this.mode = 'rear'; this.t = 0;
+        this.legs.forEach(l => { this.data.ctrl[l.a] = this.data.qpos[l.q]; });      // the legs hold still. (The walking controller's last commands are not a posture)
+        this.wing0 = this.F.wq.map(q => this.data.qpos[q]);
+        if (this.fast) this.push(); else { this.mode = 'raise'; this.t = 0; }
+        return true;
     }
 
-    // a giant fiber spike during the slow rear-up: the fast one takes over from the pose the body has reached (von Reyn et al. 2014: the spike's time picks the takeoff)
-    hurry() { if (this.mode === 'rear' && !this.fast && this.pre - this.t > ESCAPE.pre) { this.mode = 'walk'; this.takeOff(ESCAPE); return true; } return false; }
+    // the muscles take the middle legs over from their motors, and give them back
+    grip(on) {
+        const { model: m, jumper: J } = this, g = m.actuator_gainprm.length / m.nu, b = m.actuator_biasprm.length / m.nu;
+        J.motors.forEach((a, i) => { m.actuator_gainprm[a * g] = on ? 0 : J.gain[i]; m.actuator_biasprm[a * b + 1] = on ? 0 : -J.gain[i]; });
+        J.dofs.forEach((v, i) => { m.dof_damping[v] = J.friction[i] * (on ? MUSCLE.damping : 1); });
+        if (!on) for (const v of [...J.femur, ...J.tibia]) this.data.qfrc_applied[v] = 0;
+    }
+    push() { for (const a of this.adhere) this.data.ctrl[a] = 0; this.grip(true); this.mode = 'push'; this.t = 0; this.off = 0; }
+
+    // wings to an angle, by their motors
+    holdWings(at) { const { F, data: d } = this; F.wq.forEach((q, i) => { d.ctrl[F.ctrl[F.meta.wing_action[i]]] = Math.max(-1, Math.min(1, at[i] - d.qpos[q])); }); }
 
     // a fallen fly gets up: one move of the legs and wings turns it over (righting.js), then the walking policy stands it up
     getUp(move = GET_UP) { this.model.opt.timestep = FLY_H; this.next = rightingMove(this, move); this.mode = 'getup'; this.t = 0; }
@@ -141,11 +119,18 @@ export class Life {
         F.height = 1 - (p[2] - d.qpos[f + 2]);
     }
 
+    // moves the path to where the body is, and keeps its direction, height above it and posture
+    follow() {
+        const { F, data: d } = this, f = F.freeq, th = F.ref.heading, { p, q } = F.pose(0, 0, th, 0);
+        F.ref.x = d.qpos[f] - p[0]; F.ref.y = d.qpos[f + 1] - p[1]; F.height += d.qpos[f + 2] - p[2];
+        this.alignQuat(q);
+    }
+
     touching() { const s = this.data.sensordata; return this.touch.some(a => s[a] > 0); }
 
     // one control step of whichever mode; returns the simulated seconds it took
     step() {
-        const { mj, model: m, data: d, W, F, TO, LA } = this;
+        const { mj, model: m, data: d, W, F, LA } = this;
         // high in the air there is nothing to touch, except near what stands on the table: leaving contacts out is what keeps flight near real time
         const f = F.freeq, off = (this.mode === 'fly' || this.mode === 'descend') && d.qpos[f + 2] > 1 && !this.near?.(d.qpos[f], d.qpos[f + 1], d.qpos[f + 2]);
         if (off !== this.contactOff) { this.contactOff = off; if (off) m.opt.disableflags |= this.noContact; else m.opt.disableflags &= ~this.noContact; }
@@ -157,27 +142,39 @@ export class Life {
             if (!more) this.startWalking();
             return FLY_DT;
         }
-        if (this.mode === 'rear') {
-            const u = smooth(this.t / this.pre / 0.8);
-            this.legs.forEach((l, i) => { d.ctrl[l.a] = this.from[i] * (1 - u) + this.to[i] * u; });
+        if (this.mode === 'raise') {
+            const u = smooth(this.t / this.how.wings);
+            this.holdWings(this.wing0.map((v, i) => v + (this.raised[i] - v) * u));
             for (let i = 0; i < 4; i++) mj.mj_step(m, d);
             this.t += FLY_DT;
-            if (this.t >= this.pre) {
-                if (this.pitch() > -TO.minPitch * DEG) { this.aborts++; this.startWalking(); return FLY_DT; }
-                for (const a of this.adhere) d.ctrl[a] = 0;
-                this.set = this.legs.map(l => d.ctrl[l.a]);
-                this.p0 = this.pitch(); this.pathFromHere(this.p0, this.rnd()); this.h0 = F.height;
+            if (this.t >= this.how.wings) this.push();
+            return FLY_DT;
+        }
+        if (this.mode === 'push') {
+            const { femur, tibia } = this.jumper, held = this.fast ? this.wing0 : this.raised;
+            this.holdWings(held);
+            for (let i = 0; i < 4; i++) {
+                const pull = s => Math.min(1, Math.max(0, s / MUSCLE.rise));
+                for (const v of femur) d.qfrc_applied[v] = this.how.femur * pull(this.t);
+                for (const v of tibia) d.qfrc_applied[v] = this.how.tibia * pull(this.t - MUSCLE.lag);
+                mj.mj_step(m, d); this.t += FLY_H;
+                const s = d.sensordata; this.off = s[this.touch[2]] > 0 || s[this.touch[3]] > 0 ? 0 : this.off + FLY_H;
+            }
+            if (this.off > 2e-4 || this.t > MUSCLE.most) {      // off the table: the wings beat
+                this.grip(false);
+                this.p0 = this.pitch(); this.pathFromHere(this.p0, this.fast ? this.rnd() : this.top);
+                this.v0 = Math.hypot(d.qvel[F.freev], d.qvel[F.freev + 1]); this.from = this.legs.map(l => d.qpos[l.q]);
                 this.mode = 'launch'; this.t = 0;
             }
             return FLY_DT;
         }
         if (this.mode === 'launch') {
-            const t = this.t, s = smooth(t / TO.T);
-            F.pitch = this.p0 + (CRUISE - this.p0) * s; F.height = this.h0 + TO.rise * s; F.speed = 14 * smooth((t - TO.T * 0.5) / TO.T);
-            const u = smooth((t - TO.t0) / TO.tp), v = smooth((t - TO.t0 - TO.tp) / 0.06);
-            this.legs.forEach((l, i) => { const c = this.set[i] + (l.coxa ? 0 : u * l.sign * TO.amp[l.pair]); d.ctrl[l.a] = c * (1 - v) + l.tuck * v; });
+            const t = this.t, s = smooth(t / LEVEL), keep = Math.exp(-t / SLOWS), u = smooth(t / TUCK);
+            F.pitch = this.p0 + (CRUISE - this.p0) * s; F.speed = 14 + (this.v0 - 14) * keep; F.yaw = 0;
+            this.follow();
+            this.legs.forEach((l, i) => { d.ctrl[l.a] = this.from[i] * (1 - u) + l.tuck * u; });
             F.step(); this.t += FLY_DT;
-            if (this.t > TO.T + 0.15) { this.mode = 'fly'; this.t = 0; }
+            if (this.t > LEVEL) { F.speed = 14; F.pitch = CRUISE; this.mode = 'fly'; this.t = 0; }
             return FLY_DT;
         }
         if (this.mode === 'fly') { F.yaw = this.yaw; F.height += Math.max(-this.LA.rate * FLY_DT, Math.min(CLIMB * FLY_DT, this.cruise - F.height)); F.step(); this.t += FLY_DT; return FLY_DT; }

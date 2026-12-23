@@ -72,6 +72,7 @@ class Cord(nn.Module):
         # commands: walking neurons follow the speed, turning neurons the turn toward their own side
         self.register_buffer('is_walk', torch.tensor((command == 'walk').astype(np.float32)))
         self.register_buffer('is_turn', torch.tensor(np.where(command == 'turn', np.where(side == 'left', 1.0, -1.0), 0.0).astype(np.float32)))
+        self.register_buffer('s_groom', torch.tensor(np.flatnonzero(command == 'groom')))     # each grooming neuron gets its own firing
         # motor neurons -> muscles -> joints
         mn = np.flatnonzero(muscle != '')
         names = sorted(set(muscle[mn]))
@@ -114,11 +115,12 @@ class Cord(nn.Module):
                     out=torch.exp(self.strength[g])[:, None], arms=self.arms(), force=torch.nn.functional.softplus(self.force)[:, None])
 
     def drive(self, feel, cmd, p):
-        """feel [B, 6, 10], cmd [B, 2] -> input per cell [n, B]"""
+        """feel [B, 6, 10], cmd [B, 10] -> input per cell [n, B]"""
         B = feel.shape[0]
         x = torch.cat([feel, feel[..., 7:8].abs()], -1).reshape(B, -1).t()
         d = torch.zeros(self.n, B, device=feel.device).index_add(0, self.s_cell, self.tune[:, None] * x[self.s_from])
         speed, turn = cmd[:, 0] / 2, cmd[:, 1] / 4
+        d = d.index_add(0, self.s_groom, 2 * cmd[:, 2:].t())
         return d + self.is_walk[:, None] * speed + torch.relu(self.is_turn[:, None] * turn)
 
     def start(self, B):
@@ -144,3 +146,21 @@ def shuffled(z, rng):
         e = np.flatnonzero(kind[z['col']] == k)
         col[e] = col[e][rng.permutation(len(e))]
     return col
+
+
+def shuffled_like(old):
+    """The same scramble, for a run that starts from a scrambled cord trained on another cord.npz: connections that were already there keep
+    their scrambled source, and only the new ones are scrambled now."""
+    def rewire(z, rng):
+        o = np.load(old)
+        n, at = len(z['index']), {i: k for k, i in enumerate(z['id'])}
+        to = np.array([at[i] for i in o['id']])
+        was = dict(zip((to[o['row']].astype(np.int64) * n + to[o['col']]).tolist(), to[shuffled(o, np.random.default_rng(0))].tolist()))
+        key = (z['row'].astype(np.int64) * n + z['col']).tolist()
+        kept = np.array([k in was for k in key])
+        col = z['col'].copy()
+        col[kept] = [was[k] for k in key if k in was]
+        rest = {k: z[k] for k in ('sense', 'leg', 'command', 'muscle', 'sign')} | {'col': z['col'][~kept]}
+        col[~kept] = shuffled(rest, rng)
+        return col
+    return rewire

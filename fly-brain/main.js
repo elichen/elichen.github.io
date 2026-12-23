@@ -1,13 +1,13 @@
-// The page: the kitchen table and the fly (fly-view.js, scene.js), its brain and nerve cord flashing beside it, and the visitor's sugar and swatter.
+// The page: the kitchen table and the fly (fly-view.js, scene.js), its brain and nerve cord flashing beside it, and the visitor's sugar, dust and hand.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { FlyView } from './fly-view.js';
-import { buildKitchen, sugarDrop, swatter } from './scene.js';
-import { isClear, TABLE } from './day.js';
-import { SWATTER } from './things.js';
+import { buildKitchen, sugarDrop } from './scene.js';
+import { hand as makeHand } from './hand.js';
+import { isClear, TABLE, START } from './day.js';
 import { WingSound } from './audio.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/f316bb617e6b9844eb289d71bc528578d31f7ace/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e64f37e9154ed56de609d27bf304e20c10839598/fly-brain/';
 
 const css = name => getComputedStyle(document.body).getPropertyValue(name).trim();
 if (new URLSearchParams(location.search).get('palette')) document.body.dataset.palette = new URLSearchParams(location.search).get('palette');
@@ -21,14 +21,14 @@ flyView.camera.far = 900; flyView.camera.fov = 32; flyView.camera.updateProjecti
 flyView.controls.minDistance = 0.8; flyView.controls.maxDistance = 130;
 flyView.controls.enableZoom = false;   // the wheel walks through the page; zoom has its own buttons, ctrl + wheel and trackpad pinch
 flyCanvas.style.touchAction = 'pan-y';
-flyView.controls.target.set(-12, -16, 0.15);   // where the day starts, close enough to see a fly 0.25 cm long
-flyView.camera.position.set(-14.2, -21.2, 2.2);
+flyView.controls.target.set(START.x, START.y, 0.15);   // where the day starts, close enough to see a fly 0.25 cm long
+flyView.camera.position.set(START.x - 2.2, START.y - 5.2, 2.2);
 flyView.controls.update();
 flyView.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 flyView.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 buildKitchen(flyView.scene);
-const bat = swatter(SWATTER.half);
-flyView.scene.add(bat);
+const hand = makeHand();
+flyView.scene.add(hand);
 const drops = [];
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -95,7 +95,7 @@ const wireMaterial = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
 });
 
-let lastSpike = null, points = null, t = 0, latest = null, spots = {};
+let lastSpike = null, points = null, t = 0, latest = null, spots = {}, whereCells = null;
 
 function build(n) {
     const pos = n.pos, N = n.count;
@@ -119,8 +119,9 @@ function build(n) {
     points = new THREE.Points(g, material); points.frustumCulled = false; scene.add(points);
     camera.userData.size = [box[0][1] - box[0][0], box[1][1] - box[1][0]];
     // where each named group sits in the view, for its label's line
-    const where = cells => { const c = new THREE.Vector3(); for (const i of cells) c.add(new THREE.Vector3(v[3 * i], v[3 * i + 1], v[3 * i + 2])); return c.divideScalar(cells.length); };
+    const where = whereCells = cells => { const c = new THREE.Vector3(); for (const i of cells) c.add(new THREE.Vector3(v[3 * i], v[3 * i + 1], v[3 * i + 2])); return c.divideScalar(cells.length); };
     spots = { oDN1: where(n.life.oDN1), MN9: where(n.life.MN9), GF: where(n.life.GF), slow: where([...n.named.DNp04.left, ...n.named.DNp04.right, ...n.named.DNp11.left, ...n.named.DNp11.right]), dnL: where(n.named.DNp03.left), dnR: where(n.named.DNp03.right) };
+    findGroom();
     resize();
 }
 
@@ -206,7 +207,7 @@ function poseBlur(m) {
     }
 }
 
-const up = new THREE.Vector3(), look = new THREE.Vector3(), where = new THREE.Vector3();
+const up = new THREE.Vector3(), look = new THREE.Vector3(), where = new THREE.Vector3(), basis = new THREE.Matrix4();
 let sound = null, soundOn = false, paused = false;
 function poseWorld(m) {
     while (drops.length < m.foods.length) { const d = sugarDrop(); flyView.scene.add(d); drops.push(d); }
@@ -214,16 +215,17 @@ function poseWorld(m) {
         const f = m.foods[i]; d.visible = !!f;
         if (f) { d.position.set(f[0], f[1], 0); const s = f[2] * Math.sqrt(Math.max(0.1, f[3])); d.scale.set(s, s, s * 0.22); }
     });
-    bat.visible = !!m.object;
-    if (m.object) {
-        // as day.js places it: the same square is in the physics
-        const o = m.object;
-        bat.position.set(o.at[0], o.at[1], o.at[2]);
-        bat.quaternion.setFromUnitVectors(up.set(0, 0, 1), look.set(...o.normal));
+    if (hand.visible && !m.hand) handGone();
+    hand.visible = !!m.hand;
+    if (m.hand) {        // as day.js places it: a box of this size is in the physics
+        const a = m.hand.axes;
+        basis.makeBasis(up.fromArray(a, 0), look.fromArray(a, 3), where.fromArray(a, 6));
+        hand.quaternion.setFromRotationMatrix(basis); hand.position.fromArray(m.hand.at);
     }
 }
 
-let cordCells = null;
+let cordCells = null, groomCells = null;
+function findGroom() { if (whereCells && groomCells?.length) spots.groom = whereCells(groomCells); }   // the cells come from the worker, the places from build()
 function onSpikes(m) {
     if (m.t < t) { lastSpike.fill(-1e9); points.geometry.attributes.lastSpike.needsUpdate = true; spikeTex.needsUpdate = true; }   // after Reset, or a neuron with a spike 'in the future' stays lit until the clock gets there
     t = m.t; latest = m;
@@ -243,9 +245,9 @@ function onSpikes(m) {
 }
 
 const SAY = {
-    walk: m => m.perched ? 'The fly stands on something. It will leave by air.' : m.eating ? 'The fly eats. Sugar decreases the firing of oDN1, and the mouth reaches down.' : m.goal ? (m.goal.why === 'hunger' ? 'The fly is hungry. It walks to the sugar.' : m.goal.why === 'escape' ? 'The fly moves away.' : 'The fly is bored. It walks to a new place.') : 'The fly stands.',
-    getup: () => 'The fly fell. It gets up.', rear: () => 'The fly rears up to jump.', launch: () => 'The fly takes off.', touch: () => 'The fly touches the table. The wings shut.',
-    fly: m => m.goal?.why === 'hunger' ? 'The fly is hungry. It flies to the sugar.' : m.goal?.why === 'escape' ? 'The fly moves away.' : 'The fly is bored. It flies to a new place.', descend: () => 'The fly lands.',
+    walk: m => m.cleaning ? 'Dust touches the bristles of its eye. The fly stops and cleans itself.' : m.perched ? 'The fly stands on something. It will leave by air.' : m.eating ? 'The fly eats. Sugar decreases the firing of oDN1, and the mouth reaches down.' : m.goal ? (m.goal.why === 'hunger' ? 'The fly is hungry, and it sees sugar. It walks to it.' : m.goal.why === 'search' ? 'The sugar here is gone. The fly searches round the place in loops.' : m.goal.why === 'look' ? 'The fly is hungry. It looks for sugar.' : m.goal.why === 'escape' ? 'The fly moves away.' : 'The fly is bored. It walks to a new place.') : 'The fly stands.',
+    getup: () => 'The fly fell. It gets up.', raise: () => 'The fly raises its wings.', push: () => 'Its middle legs push it off the table.', launch: () => 'The fly takes off.', touch: () => 'The fly touches the table. The wings shut.',
+    fly: m => m.goal?.why === 'hunger' ? 'The fly is hungry, and it sees sugar. It flies to it.' : m.goal?.why === 'look' ? 'The fly is hungry. It flies off to look for sugar.' : m.goal?.why === 'escape' ? 'The fly moves away.' : 'The fly is bored. It flies to a new place.', descend: () => 'The fly lands.',
 };
 function panel() {
     const m = latest;
@@ -253,12 +255,12 @@ function panel() {
     const bar = (id, v) => { const b = document.getElementById(id), pct = (100 * Math.min(1, v)).toFixed(0); b.style.width = `${pct}%`; b.parentElement.setAttribute('aria-valuenow', pct); };
     bar('hunger', m.hunger); bar('bored', m.bored);
     const caption = document.getElementById('touch');
-    const line = performance.now() < noticeUntil ? notice : m.object ? (m.object.hit ? 'Swatted.' : 'A swatter is coming!') : SAY[m.mode](m);
+    const line = performance.now() < noticeUntil ? notice : m.hand && m.mode === 'walk' ? 'A hand comes near.' : SAY[m.mode](m);
     if (caption.textContent !== line) caption.textContent = line;   // it is a live region: same text, no new announcement
-    document.getElementById('why').href = '#' + (m.object ? 'swat' : m.eating ? 'oneb' : m.mode === 'fly' ? 'dodge' : m.mode === 'walk' ? 'what' : m.mode === 'getup' ? 'day' : 'takeoff');
-    for (const b of swats) b.disabled = !!m.object;         // one swatter at a time
+    document.getElementById('why').href = '#' + (m.hand ? 'hand' : m.cleaning ? 'clean' : m.eating ? 'oneb' : m.mode === 'getup' ? 'day' : m.goal?.why === 'search' || m.goal?.why === 'look' ? 'search' : m.mode === 'fly' ? 'dodge' : m.mode === 'walk' ? 'what' : 'takeoff');
+    for (const b of waves) b.disabled = !!m.hand;         // one hand at a time
     for (const [k, v] of Object.entries(m.rates)) { const el = document.querySelector(`[data-rate="${k}"]`); if (el) el.textContent = `${v.toFixed(0)} Hz`; }
-    document.getElementById('counts').textContent = `Jumps from the swatter: ${m.counts.jumps} · Swats landed: ${m.counts.hits} · Got up by itself: ${m.counts.getUps} · Put back on its feet: ${m.counts.putBacks}`;
+    document.getElementById('counts').textContent = `Flew from your hand: ${m.counts.jumps} · Got up by itself: ${m.counts.getUps} · Cleaned its eyes: ${m.counts.grooms} · Put back on its feet: ${m.counts.putBacks}`;
     document.getElementById('spike-rate').textContent = `${(Math.round(m.spikeRate / 100) * 100).toLocaleString('en-US')} spikes/s`;
     document.getElementById('clock').textContent = `${t.toFixed(slow ? 3 : 1)} s · ${paused ? 'paused' : slow ? '1/50 speed' : m.speed < 0.95 ? `${m.speed.toFixed(2)}× real time` : 'real time'}`;
 }
@@ -268,8 +270,8 @@ worker.onmessage = e => {
     if (m.type === 'progress') status.textContent = `Loading the connectome… ${(m.loaded / 1e6).toFixed(0)} of ${(m.total / 1e6).toFixed(0)} MB`;
     else if (m.type === 'building') status.textContent = 'Building the fly…';
     else if (m.type === 'error') status.textContent = `Could not start the model: ${m.message}`;
-    else if (m.type === 'body') { flyView.build(m); buildBlur(m); sound = new WingSound(m.pattern); }
-    else if (m.type === 'cord') cordCells = m.cells;
+    else if (m.type === 'body') { flyView.build(m); flyView.addDust(m.dust); buildBlur(m); sound = new WingSound(m.pattern); }
+    else if (m.type === 'cord') { cordCells = m.cells; groomCells = m.groom; findGroom(); }
     else if (m.type === 'ready') { status.textContent = ''; document.body.classList.add('ready'); arrive(); for (const b of document.querySelectorAll('.console button')) b.disabled = false; }
     else if (m.type === 'spikes' && points) onSpikes(m);
 };
@@ -295,8 +297,47 @@ flyCanvas.addEventListener('pointerup', e => {
     if (Math.abs(hit.x) < TABLE.x && Math.abs(hit.y) < TABLE.y && isClear(hit.x, hit.y)) { worker.postMessage({ type: 'food', x: hit.x, y: hit.y }); document.getElementById('hint').classList.add('done'); say('You dropped sugar. When the fly is hungry, it goes to the nearest sugar.', 3000); }
     else say('Something stands there, or the point is too near the edge. Try an open area of the table.', 2500);
 });
-const swats = document.querySelectorAll('[data-swat]');
-for (const b of swats) b.onclick = () => worker.postMessage({ type: 'swat', side: +b.dataset.swat });
+// Dust on its eyes. A grain is 0.03 mm across, so the view goes to the fly's face; any touch of the view ends that.
+let glide = null;
+document.getElementById('dust').onclick = () => {
+    worker.postMessage({ type: 'dust' });
+    if (latest) glideTo(latest.heading - 0.7, 0.42, 1.1, 1200);     // in front, on its right: that eye's bristles reach the grooming neurons
+};
+// to a place round the fly: direction on the table, height (rad), distance (cm)
+function glideTo(a, up, far, ms) {
+    const from = flyView.camera.position.clone().sub(flyView.controls.target);
+    intro = null;
+    glide = { start: performance.now(), ms, from, to: new THREE.Vector3(Math.cos(a) * Math.cos(up), Math.sin(a) * Math.cos(up), Math.sin(up)).multiplyScalar(far) };
+}
+flyView.controls.addEventListener('start', () => { glide = before = null; });
+function gliding() {
+    if (!glide) return;
+    const u = calm ? 1 : Math.min(1, (performance.now() - glide.start) / glide.ms), e = u * u * (3 - 2 * u), { from, to } = glide;
+    // round the fly, never through it
+    const a0 = Math.atan2(from.y, from.x), da = Math.atan2(to.y, to.x) - a0, a = a0 + e * Math.atan2(Math.sin(da), Math.cos(da)), mix = (p, q) => p + (q - p) * e, up = mix(Math.asin(from.z / from.length()), Math.asin(to.z / to.length()));
+    offset.set(Math.cos(a) * Math.cos(up), Math.sin(a) * Math.cos(up), Math.sin(up)).multiplyScalar(mix(from.length(), to.length()));
+    flyView.camera.position.copy(flyView.controls.target).add(offset);
+    if (u === 1) glide = null;
+}
+// The view drops low behind the fly, so that the hand comes toward the visitor past the fly.
+const waves = document.querySelectorAll('[data-wave]');
+for (const b of waves) b.onclick = () => {
+    const side = +b.dataset.wave;
+    setTimeout(() => worker.postMessage({ type: 'wave', side }), 400);
+    if (!latest) return;
+    const o = offset.copy(flyView.camera.position).sub(flyView.controls.target);
+    before = { up: Math.asin(o.z / o.length()), far: o.length() };
+    glideTo(latest.heading + side + Math.PI + 0.35, 0.09, Math.min(5, before.far), 600);
+    flyView.lift = 0.2;
+};
+let before = null;       // the view goes back up when the hand has gone
+function handGone() {
+    flyView.lift = 0;
+    if (!before) return;
+    const o = offset.copy(flyView.camera.position).sub(flyView.controls.target);
+    glideTo(Math.atan2(o.y, o.x), before.up, before.far, 1500);
+    before = null;
+}
 let slow = false;
 document.getElementById('slow').onclick = e => { slow = !slow; e.target.setAttribute('aria-pressed', slow); worker.postMessage({ type: 'slow', on: slow }); };
 document.getElementById('sound').onclick = e => { soundOn = !soundOn; e.target.setAttribute('aria-pressed', soundOn); sound?.set(soundOn); };
@@ -347,7 +388,7 @@ const spot = new THREE.Vector3();
 function drawLeaders() {
     const pane = document.getElementById('brain-pane').getBoundingClientRect(), view = canvas.getBoundingClientRect(), show = pane.width > 260;
     leaders.style.display = show ? '' : 'none';
-    if (!show || !spots.GF) return;
+    if (!show || !spots.GF || !spots.groom) return;
     labels.forEach((li, i) => {
         const b = li.getBoundingClientRect(), edge = li.parentElement.getBoundingClientRect().right;   // from the plate's edge, so a line never crosses another label
         spot.copy(spots[li.dataset.group]).project(camera);
@@ -364,7 +405,7 @@ function frame() {
     controls.update();
     renderer.render(scene, camera);
     drawLeaders();
-    arriving();
+    arriving(); gliding();
     flyView.render();
 }
 if (matchMedia('(pointer: coarse)').matches) document.getElementById('hint').textContent = 'Tap the table to drop sugar. Drag sideways to turn the view.';

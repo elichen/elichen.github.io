@@ -38,7 +38,8 @@ export class FlyView {
         this.flyAt = null;
         this.drawnAt = performance.now();
         this.parts = [];
-        this.shift = 0; this.shiftNow = 0;
+        this.shift = 0; this.shiftNow = 0;      // px to the side
+        this.lift = 0; this.liftNow = 0;        // share of the window's height by which the fly sits below the middle
         new ResizeObserver(() => this.resize()).observe(canvas);
         this.resize();
     }
@@ -78,6 +79,28 @@ export class FlyView {
         }
     }
 
+    // the grains on the eyes, in the frame of the eyes' geom (dust.js). A grain drifts in from outside as it lands, and falls away as a foot takes it.
+    addDust({ geom, at }) {
+        const eyes = this.parts.find(q => q.g === geom)?.mesh;
+        if (!eyes) return;
+        const mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.0013, 1), new THREE.MeshStandardMaterial({ color: 0xf4ead2, roughness: 1 }), at.length);
+        mesh.frustumCulled = false; mesh.castShadow = false;
+        eyes.add(mesh);
+        this.dust = { mesh, at, there: null, share: new Float32Array(at.length) };
+    }
+
+    driftDust(dt) {
+        const D = this.dust;
+        if (!D?.there) return;
+        const m = this.dustMatrix ??= new THREE.Matrix4();
+        for (let k = 0; k < D.at.length; k++) {
+            const s = D.share[k] += Math.max(-dt / 0.15, Math.min(dt / 0.5, D.there[k] - D.share[k])), [x, y, z] = D.at[k], l = Math.hypot(x, y, z), far = 1 + (1 - s) ** 2 * 0.05 / l, size = Math.min(1, 2 * s) * (0.7 + 0.6 * (k * 0.618 % 1));
+            m.makeScale(size, size, size).setPosition(x * far, y * far, z * far);
+            D.mesh.setMatrixAt(k, m);
+        }
+        D.mesh.instanceMatrix.needsUpdate = true;
+    }
+
     // pose every geom from MuJoCo's geom_xpos / geom_xmat (row-major)
     update(m) {
         for (const { g, mesh } of this.parts) {
@@ -90,13 +113,16 @@ export class FlyView {
             mesh.matrixWorldNeedsUpdate = true;
         }
         this.flyAt = m.fly;
+        if (this.dust) this.dust.there = m.dust;
         this.key.target.position.set(m.fly[0], m.fly[1], 0);
         this.key.position.set(m.fly[0] + 1, m.fly[1] + 0.6, 3);
     }
 
     // follow the fly, keeping the viewing angle. Per drawn frame, by time: it does not depend on how often poses arrive, and it still finishes while paused
     followFly() {
-        const now = performance.now(), share = 1 - Math.exp(-Math.min(0.1, (now - this.drawnAt) / 1000) / this.followTau);
+        const now = performance.now();
+        this.driftDust(Math.min(0.1, (now - this.drawnAt) / 1000));
+        const share = 1 - Math.exp(-Math.min(0.1, (now - this.drawnAt) / 1000) / this.followTau);
         this.drawnAt = now;
         if (!this.flyAt) return;
         const t = this.controls.target, dx = (this.flyAt[0] - t.x) * share, dy = (this.flyAt[1] - t.y) * share, dz = (this.flyAt[2] - t.z) * share;
@@ -108,8 +134,9 @@ export class FlyView {
     applyShift() {
         this.shiftNow += (this.shift - this.shiftNow) * 0.08;
         const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
-        if (Math.abs(this.shiftNow) < 0.5 && !this.shift) { if (this.camera.view?.enabled) this.camera.clearViewOffset(); return; }
-        this.camera.setViewOffset(w, h, this.shiftNow, 0, w, h);
+        this.liftNow += (this.lift - this.liftNow) * 0.08;
+        if (Math.abs(this.shiftNow) < 0.5 && !this.shift && this.liftNow < 0.001 && !this.lift) { if (this.camera.view?.enabled) this.camera.clearViewOffset(); return; }
+        this.camera.setViewOffset(w, h, this.shiftNow, -this.liftNow * h, w, h);
     }
 
     resize() {

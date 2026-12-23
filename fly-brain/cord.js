@@ -12,11 +12,12 @@ const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 export function loadCord(engine, bytes) {
     const p = engine.alloc(bytes.length);
     new Uint8Array(engine.memory.buffer, p, bytes.length).set(bytes);
-    const n = engine.cord_init(p, bytes.length), at = engine.cord_feel(), out = engine.cord_out(), rates = engine.cord_rates();
+    const n = engine.cord_init(p, bytes.length), at = engine.cord_feel(), out = engine.cord_out(), rates = engine.cord_rates(), groom = engine.cord_groom();
     return {
         n,
-        step(feel, speed, turn) {
+        step(feel, speed, turn, grooming = null) {
             new Float32Array(engine.memory.buffer, at, 66).set(feel);
+            if (grooming) new Float32Array(engine.memory.buffer, groom, 16).set(grooming);
             engine.cord_step(speed, turn);
             return new Float32Array(engine.memory.buffer, out, 48);
         },
@@ -38,6 +39,7 @@ export class CordWalker extends Walker {
             k,
         }));
         this.feel = new Float32Array(66);
+        this.grooming = new Float32Array(16);     // the firing of the brain's grooming neurons / 60 Hz, in cord.json's order (day.js)
     }
 
     // the legs' joints, the tibia's speed and the load on the foot (means over the last 2 ms for the loads)
@@ -55,7 +57,7 @@ export class CordWalker extends Walker {
     }
 
     step() {
-        const { data: d, model: m, mj } = this, u = this.cord.step(this.readLegs(), this.speed, this.yaw), r = m.actuator_ctrlrange;
+        const { data: d, model: m, mj } = this, u = this.cord.step(this.readLegs(), this.speed, this.yaw, this.grooming), r = m.actuator_ctrlrange;
         for (const c of this.ctrl) d.ctrl[c] = 0;       // head and abdomen stay at rest
         for (const { a, k } of this.legs) a.forEach((i, j) => { d.ctrl[i] = clip(u[8 * k + j], r[2 * i], r[2 * i + 1]); });
         for (const k in this.buf) this.buf[k].fill(0);

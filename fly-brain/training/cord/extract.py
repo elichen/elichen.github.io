@@ -87,6 +87,7 @@ for name, key in SENSES:
 command = np.full(len(ids), '', dtype=object)
 for name, types in COMMANDS.items():
     command[np.isin(ctype, types)] = name
+command[text('seed_01') == 'descending_antennal_grooming'] = 'groom'         # BANC's own label: DNg62, DNge011, DNge012, DNge078
 inter = np.isin(sup, ['ventral_nerve_cord_intrinsic', 'ascending'])
 use = motor | (sense != '') | (command != '') | inter
 A = W.copy()
@@ -112,10 +113,11 @@ C = A[keep][:, keep].tocoo()
 group = [f'{ctype[i]}|{nmere[i]}|{leg[i] // 2}|{sense[i]}|{muscle[i]}' if ctype[i] else f'id{ids[i]}' for i in keep]
 gname, gidx = np.unique(group, return_inverse=True)
 os.makedirs(OUT, exist_ok=True)
-np.savez_compressed(f'{OUT}/cord.npz', index=keep, id=ids[keep].astype(str), row=C.row.astype(np.int32), col=C.col.astype(np.int32), count=C.data.astype(np.float32),
+bristles = {f'eye_bristles_{s}': np.flatnonzero((ctype == 'BM_InOm') & (side == s)) for s in ('left', 'right')}      # for the page: the brain's touch input, not in the cord
+np.savez_compressed(f'{OUT}/cord.npz', **bristles, index=keep, id=ids[keep].astype(str), row=C.row.astype(np.int32), col=C.col.astype(np.int32), count=C.data.astype(np.float32),
                     sign=sign[keep], total_in=total_in[keep], group=gidx, leg=leg[keep], muscle=np.where(motor, muscle, '')[keep].astype(str), sense=sense[keep].astype(str),
                     command=command[keep].astype(str), side=side[keep].astype(str), type=ctype[keep].astype(str), super=sup[keep].astype(str), hemilineage=hemi[keep].astype(str))
 print(f'{len(keep)} neurons, {C.nnz} connections, {int(C.data.sum())} synapses, {len(gname)} parameter groups')
-print('  motor', motor[keep].sum(), ' sensors', {n: int((sense[keep] == n).sum()) for n, _ in SENSES}, ' commands', {n: int((command[keep] == n).sum()) for n in COMMANDS}, ' interneurons', int((inter[keep]).sum()))
+print('  motor', motor[keep].sum(), ' sensors', {n: int((sense[keep] == n).sum()) for n, _ in SENSES}, ' commands', {n: int((command[keep] == n).sum()) for n in [*COMMANDS, 'groom']}, ' interneurons', int((inter[keep]).sum()))
 print('  share of a kept motor neuron\'s input synapses that the model has: median', np.round(np.median(np.bincount(C.row, C.data, len(keep))[motor[keep]] / total_in[keep][motor[keep]]), 2), ' interneurons', np.round(np.median((np.bincount(C.row, C.data, len(keep)) / np.maximum(1, total_in[keep]))[inter[keep]]), 2))
 print('  motor neurons with no input here:', int((np.bincount(C.row, minlength=len(keep))[motor[keep]] == 0).sum()))

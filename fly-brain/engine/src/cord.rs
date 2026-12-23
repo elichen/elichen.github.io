@@ -1,5 +1,5 @@
 //! The nerve cord that moves the legs (training/cord/model.py is the readable version): BANC's leg circuits as rate neurons, 2 ms steps.
-//! In: what the legs feel [6][11] and the command (speed, turn). Out: 8 commands per leg. File: training/cord/export.py.
+//! In: what the legs feel [6][11], the command (speed, turn) and the firing of the grooming neurons (/ 60 Hz). Out: 8 commands per leg. File: training/cord/export.py.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 
 pub struct Cord {
@@ -22,6 +22,8 @@ pub struct Cord {
     pub rest: Vec<f32>,
     pub feel: Vec<f32>,
     pub cmd: [f32; 2],
+    g_cell: Vec<u32>, // the grooming neurons: each gets its own firing
+    pub groom: Vec<f32>,
     pub r: Vec<f32>,
     pub u: Vec<f32>,
     pub pull: Vec<f32>, // each muscle's activation, [6 * muscles]
@@ -39,7 +41,7 @@ impl Cord {
             s
         };
         let h = words(6);
-        assert_eq!(h[0], 0x4452_4f43); // "CORD"
+        assert!(h[0] == 0x4452_4f43 || h[0] == 0x3244_5243); // "CORD", and "CRD2", which ends with the grooming neurons
         let (n, e, s, m, muscles) = (h[1] as usize, h[2] as usize, h[3] as usize, h[4] as usize, h[5] as usize);
         let f = |v: Vec<u32>| v.into_iter().map(f32::from_bits).collect::<Vec<f32>>();
         let c = Cord {
@@ -62,6 +64,8 @@ impl Cord {
             rest: f(words(48)),
             feel: vec![0.0; 66],
             cmd: [0.0; 2],
+            g_cell: vec![],
+            groom: vec![0.0; 16],
             r: vec![0.0; n],
             u: vec![0.0; 48],
             pull: vec![0.0; 6 * muscles],
@@ -70,6 +74,11 @@ impl Cord {
         assert!(c.cols.iter().all(|&j| (j as usize) < n) && c.offsets[n] as usize == e);
         assert!(c.s_cell.iter().chain(&c.m_cell).all(|&j| (j as usize) < n) && c.s_from.iter().all(|&j| j < 66));
         let mut c = c;
+        if h[0] == 0x3244_5243 {
+            let g = words(1)[0] as usize;
+            c.g_cell = words(g);
+            assert!(g <= 16 && c.g_cell.iter().all(|&j| (j as usize) < n));
+        }
         c.reset();
         c
     }
@@ -91,6 +100,9 @@ impl Cord {
         }
         for k in 0..self.s_cell.len() {
             self.x[self.s_cell[k] as usize] += self.s_tune[k] * self.feel[self.s_from[k] as usize];
+        }
+        for (&c, &g) in self.g_cell.iter().zip(&self.groom) {
+            self.x[c as usize] += 2.0 * g;
         }
         for i in 0..self.n {
             let y = 5.0 * self.x[i];
@@ -132,6 +144,10 @@ mod wasm {
     #[no_mangle]
     pub extern "C" fn cord_feel() -> *mut f32 {
         cord().feel.as_mut_ptr()
+    }
+    #[no_mangle]
+    pub extern "C" fn cord_groom() -> *mut f32 {
+        cord().groom.as_mut_ptr()
     }
     #[no_mangle]
     pub extern "C" fn cord_rates() -> *const f32 {

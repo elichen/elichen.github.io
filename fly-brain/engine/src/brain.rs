@@ -97,6 +97,10 @@ pub struct Brain {
     pub full: bool,
     adapt_step: f32,
     adapt_decay: f32,
+    /// electrical synapses: (from, to, steps). Each spike of `from` makes `to` fire after that many steps, unless it is refractory
+    links: Vec<(u32, u32, i32)>,
+    /// spikes on their way through the links: (step, neuron)
+    linked: Vec<(i32, u32)>,
     pub step_n: i32,
     pub spikes: Vec<u32>,
     pub spike_count: Vec<u32>,
@@ -191,6 +195,8 @@ impl Brain {
             full: false,
             adapt_step: 0.0,
             adapt_decay: 1.0,
+            links: Vec::new(),
+            linked: Vec::new(),
             step_n: 0,
             spikes: Vec::new(),
             spike_count: vec![0; n],
@@ -216,6 +222,7 @@ impl Brain {
             q.clear();
         }
         self.active.clear();
+        self.linked.clear();
         self.step_n = 0;
         self.spikes.clear();
         self.spike_count.fill(0);
@@ -242,6 +249,11 @@ impl Brain {
     pub fn set_adaptation(&mut self, step_mv: f64, tau_ms: f64) {
         self.adapt_step = (step_mv * MV) as f32;
         self.adapt_decay = (-DT / (tau_ms * MS)).exp() as f32;
+    }
+
+    /// An electrical synapse, strong enough that one spike makes one spike, `steps` (at least 1) later. The connectome has only chemical synapses.
+    pub fn link(&mut self, from: usize, to: usize, steps: usize) {
+        self.links.push((from as u32, to as u32, steps.max(1) as i32));
     }
 
     /// The threshold rise at step n; lazy, so a dormant neuron pays nothing.
@@ -333,6 +345,29 @@ impl Brain {
         not_refractory
     }
 
+    /// Spikes that arrive through electrical synapses at step n, and this step's spikes on their way.
+    fn pass_links(&mut self, n: i32) {
+        let mut k = 0;
+        while k < self.linked.len() {
+            if self.linked[k].0 > n {
+                k += 1;
+                continue;
+            }
+            let i = self.linked.swap_remove(k).1;
+            let c = &self.cells[i as usize];
+            if n - c.last >= c.rfc as i32 && !self.spikes.contains(&i) {
+                self.catch_up(i as usize, n);
+                self.spikes.push(i);
+            }
+        }
+        self.spikes.sort_unstable();
+        for &(from, to, steps) in &self.links {
+            if self.spikes.binary_search(&from).is_ok() {
+                self.linked.push((n + steps, to));
+            }
+        }
+    }
+
     /// One 0.1 ms step with Poisson input. Returns the neurons that spiked.
     pub fn step(&mut self) -> &[u32] {
         self.refresh_excited();
@@ -388,6 +423,9 @@ impl Brain {
                 }
             }
             self.spikes.sort_unstable();
+        }
+        if !self.links.is_empty() {
+            self.pass_links(n);
         }
         let step = self.adapt_step;
         for &s in &self.spikes {

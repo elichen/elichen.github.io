@@ -1,11 +1,14 @@
-// Getting up: one open-loop move of the legs and wings that turns a fallen fly over, found by random search (tools/right.mjs). Not a policy, and not from recordings.
+// Getting up: one open-loop move of the legs and wings that turns a fallen fly over, found by random search (tools/right.mjs) from the poses in which the page's fly falls. Not a policy, and not from recordings.
 // `near` is the side of the body nearer the ground. Each phase sets the leg joints of each side to a share of their range, pushes the wings, and may hold the feet down.
 export const PHASES = 2;
 // The move the page uses. Leg joints in the model's order: coxa abduct, coxa twist, coxa, femur twist, femur, tibia, tarsus, tarsus 2; wings: yaw, roll, pitch (torque, -1 to 1).
 export const GET_UP = { phases: [
-    { T: 0.0900, near: [0.346, 0.156, 0.214, 0.446, 0.808, 0.75, 0.826, 0.325], far: [0.108, 0.924, 0.194, 0.282, 0.152, 0.597, 0.883, 0.189], wingNear: [0.265, -0.712, -0.232], wingFar: [-0.459, -0.184, -0.418], stickNear: true, stickFar: true },
-    { T: 0.0894, near: [0.009, 0.495, 0.136, 0.779, 0.163, 0.209, 0.277, 0.696], far: [0.941, 0.611, 0.912, 0.586, 0.312, 0.968, 0.516, 0.924], wingNear: [-0.894, -0.796, 0.703], wingFar: [-0.844, -0.827, -0.151], stickNear: true, stickFar: true },
+    { T: 0.0928, near: [0.346, 0.17, 0.25, 0.442, 0.818, 0.753, 0.789, 0.334], far: [0.147, 0.88, 0.148, 0.258, 0.201, 0.596, 0.882, 0.231], wingNear: [0.344, -0.774, -0.336], wingFar: [-0.401, -0.188, -0.32], stickNear: false, stickFar: true },
+    { T: 0.0912, near: [0.013, 0.543, 0.085, 0.82, 0.205, 0.223, 0.263, 0.682], far: [0.915, 0.657, 0.949, 0.529, 0.289, 0.959, 0.458, 0.966], wingNear: [-0.986, -0.872, 0.779], wingFar: [-0.941, -0.822, -0.069], stickNear: true, stickFar: true },
 ] };
+// Before the move the fly folds its wings and takes its legs to the standing pose, for this long (s). The move was searched from there. A failed try leaves the
+// wings open under the body, and without this every later try failed too.
+export const GATHER = 0.15;
 const smooth = x => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
 
 // a fallen fly, for the search: turned by roll and pitch, dropped from 3 mm, legs slack at the angles they had, settled for 0.25 s
@@ -30,8 +33,17 @@ export function rightingMove(L, M) {
     const nearLeft = 2 * (q[f + 5] * q[f + 6] + q[f + 3] * q[f + 4]) < 0;
     const stick = L.adhere.map(a => /left/.test(L.mj.mj_id2name(m, L.mj.mjtObj.mjOBJ_ACTUATOR.value, a)) === nearLeft);
     const wing = i => F.ctrl[F.meta.wing_action[i]];
-    let from = L.legs.map(l => q[l.q]), at = 0, k = 0;
+    let from = L.legs.map(l => q[l.q]), at = 0, k = 0, gather = Math.round(GATHER / 2e-4);
+    const start = L.legs.map(l => L.W.meta.qpos0[l.q]);
     return () => {
+        if (gather > 0) {
+            const u = smooth(1 - --gather * 2e-4 / GATHER);
+            L.legs.forEach((l, i) => { d.ctrl[l.a] = from[i] * (1 - u) + start[i] * u; });
+            F.wq.slice(0, 6).forEach((w, i) => { d.ctrl[wing(i)] = Math.max(-3, Math.min(3, m.qpos_spring[w] - q[w])); });
+            for (const a of L.adhere) d.ctrl[a] = 0;
+            if (!gather) from = start;
+            return true;
+        }
         const p = M.phases[at];
         if (!p) { for (let i = 0; i < 6; i++) d.ctrl[wing(i)] = 0; return false; }
         const n = Math.round(p.T / 2e-4), u = smooth((k + 1) / n / 0.6);

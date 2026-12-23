@@ -12,6 +12,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get('FLY_ROOT', os.path.join(HERE, '..', '..'))
 DT, PREVIEW, HEIGHT = 0.002, 65, 0.1278
+MUSCLE = float(np.exp(-DT / 0.010))       # what is left of a muscle's command after one step (model.py MUSCLE_KEEP): the teachers' commands go through it too
 CONTROL_STEPS = int(os.environ.get('PHYS_STEPS', 10))       # per control step; the page uses 10 (0.2 ms). 5 is twice as fast, for training
 J, A, S, B, SE = (getattr(mujoco.mjtObj, 'mjOBJ_' + k) for k in ('JOINT', 'ACTUATOR', 'SITE', 'BODY', 'SENSOR'))
 

@@ -13,7 +13,7 @@ import time
 import numpy as np
 import torch
 from env import Flies, moments, DT
-from model import Cord, MUSCLE_KEEP, shuffled
+from model import Cord, MUSCLE_KEEP, shuffled, shuffled_like
 
 p = argparse.ArgumentParser()
 p.add_argument('--data', default='cord.npz')
@@ -27,22 +27,38 @@ p.add_argument('--help_iters', type=int, default=600)
 p.add_argument('--replay', type=int, default=2)
 p.add_argument('--push', type=float, default=0, help='cm/s, random shoves')
 p.add_argument('--rough', type=float, default=0, help='share of starts that are dropped, tilted, legs anywhere')
+p.add_argument('--recorded', help='walk.npz of targets.py: real flies walk before the cord, in place of the policy')
+p.add_argument('--since', type=int, default=0, help='a run that goes on with a new teacher: help and learning rate count from this iteration')
 p.add_argument('--rates', type=float, default=1e-3)
 p.add_argument('--rewire', action='store_true')
 p.add_argument('--seed', type=int, default=0)
 p.add_argument('--load')
+p.add_argument('--init', nargs=2, help='another checkpoint and its cord.npz: cells and cell types that are also here start from its numbers')
+p.add_argument('--stop', type=int, default=10 ** 9, help='end here, before the last iteration (colab.sh: then on with finer physics)')
 p.add_argument('--iters', type=int, default=1200, help='the whole run; --load continues inside it')
 a = p.parse_args()
 os.makedirs(a.out, exist_ok=True)
-FIXED = [(0, 0), (1, 0), (2, 0), (3, 0), (2, 2), (2, -2), (1.5, 3), (1.5, -3)] * 4
-envs = Flies(a.n, a.workers, a.seed, push=a.push, rough=a.rough)            # processes fork before CUDA starts
+FIXED = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (2, 2, 0), (2, -2, 0), (1.5, 3, 0), (1.5, -3, 0), (0, 0, 35), (0, 0, 55)] * 4      # cm/s, rad/s, Hz of touch on the eye
+envs = Flies(a.n, a.workers, a.seed, push=a.push, rough=a.rough, recorded=a.recorded)            # processes fork before CUDA starts
 evals = Flies(len(FIXED), min(a.workers, 8), a.seed + 1, fixed=FIXED)
 J, pose = moments()
 dev = 'cuda' if torch.cuda.is_available() else 'cpu'
 torch.manual_seed(a.seed)
-net = Cord(a.data, J, pose, shuffled if a.rewire else None, a.seed).to(dev)
+net = Cord(a.data, J, pose, (shuffled_like(a.init[1]) if a.init else shuffled) if a.rewire else None, a.seed).to(dev)
 opt = torch.optim.Adam([{'params': [net.across, net.rest, net.force], 'lr': a.lr}, {'params': [net.gain, net.bias, net.tau, net.strength, net.tune, net.sbias], 'lr': a.lr}])
 state = {'it': 0, 'var': torch.full((3, 8), 0.05, device=dev)}
+if a.init and not a.load:
+    c, old, new = torch.load(a.init[0], map_location=dev, weights_only=False), np.load(a.init[1]), np.load(a.data)
+    at = {i: k for k, i in enumerate(old['id'])}
+    pairs = np.array([(k, at[i]) for k, i in enumerate(new['id']) if i in at])
+    P = dict(net.named_parameters())
+    with torch.no_grad():
+        for n in ('gain', 'bias', 'tau', 'strength'):
+            P[n][new['group'][pairs[:, 0]]] = c['net'][n][old['group'][pairs[:, 1]]]
+        P['sbias'][pairs[:, 0]] = c['net']['sbias'][pairs[:, 1]]
+        for n in ('tune', 'force', 'across', 'rest'):      # sensors and motor neurons are the same cells in the same order
+            assert P[n].shape == c['net'][n].shape
+            P[n].copy_(c['net'][n])
 if a.load:
     c = torch.load(a.load, map_location=dev, weights_only=False)      # our own file
     net.load_state_dict(c['net'], strict=False)
@@ -97,19 +113,23 @@ def evaluate(steps=1000):
     alive, path, turn = np.ones(B, bool), np.zeros(B), np.zeros(B)
     last = evals.arr['info'].copy()
     up_steps = np.zeros(B)
+    claws = []
     for t in range(steps):
         r, u = net.step(r, u, gpu(evals.arr['feel']), gpu(evals.arr['cmd']), f)
         evals.step(u.cpu().numpy())
         X = evals.arr['info'].copy()
         alive &= evals.arr['done'] != 2
         up_steps += alive
+        claws.append(X[:, 5:7])
         if t >= 200:
             path += np.hypot(X[:, 0] - last[:, 0], X[:, 1] - last[:, 1]) * alive
             dh = X[:, 3] - last[:, 3]
             turn += np.arctan2(np.sin(dh), np.cos(dh)) * alive
         last = X
     s = max(1, steps - 200) * DT
-    return alive, path / s, turn / s, up_steps * DT, r
+    h = np.array(claws)[200:]                     # [t, B, 2] height of the front claws: how far they go and how often
+    mid = (h.max(0) + h.min(0)) / 2
+    return alive, path / s, turn / s, up_steps * DT, np.ptp(h, axis=0).mean(-1), ((h[1:] > mid) & (h[:-1] <= mid)).sum(0).mean(-1) / s
 
 
 r, u = net.start(a.n)
@@ -117,9 +137,9 @@ tu = u.clone()                         # the teacher's command through the same 
 store, log, t0, best = [], open(os.path.join(a.out, 'log.jsonl'), 'a'), time.time(), -1
 rec = c.get('rec', {}) if a.load else {}
 fell, first = 0, state['it']
-while (time.time() - t0) / 60 < a.minutes and state['it'] < a.iters:
+while (time.time() - t0) / 60 < a.minutes and state['it'] < min(a.iters, a.stop):
     it = state['it']
-    beta = max(0.0, 1 - it / a.help_iters)
+    beta = max(0.0, 1 - (it - a.since) / a.help_iters)
     mix = gpu(np.random.default_rng([a.seed, it]).uniform(0, 1, a.n).astype(np.float32) < beta).float()[:, None, None]      # these flies are the teacher's this time
     b = {k: [] for k in ('feel', 'cmd', 'done', 'label', 'mask')}
     b['r'], b['u'] = r.clone(), u.clone()
@@ -142,7 +162,7 @@ while (time.time() - t0) / 60 < a.minutes and state['it'] < a.iters:
         b[k] = torch.stack(b[k])
     v = b['label'].reshape(-1, 3, 2, 8).var((0, 2))
     state['var'] = 0.98 * state['var'] + 0.02 * v if it else v
-    lr = a.lr * min(1, (it + 1) / 50, (it + 1 - first) / 10) * (0.1 + 0.9 * 0.5 * (1 + np.cos(np.pi * min(1, it / a.iters))))
+    lr = a.lr * min(1, (it + 1) / 50, (it + 1 - first) / 10) * (0.1 + 0.9 * 0.5 * (1 + np.cos(np.pi * min(1, (it - a.since) / (a.iters - a.since)))))
     for g in opt.param_groups:
         g['lr'] = lr
     loss, gn = update(b)
@@ -160,14 +180,15 @@ while (time.time() - t0) / 60 < a.minutes and state['it'] < a.iters:
         torch.save({'net': net.state_dict(), 'opt': opt.state_dict(), 'it': it + 1, 'var': state['var'], 'rec': rec, 'args': vars(a)}, os.path.join(a.out, 'tmp.pt'))
         os.replace(os.path.join(a.out, 'tmp.pt'), os.path.join(a.out, 'last.pt'))      # never half written
     if it % 100 == 99:
-        alive, sp, tr, life, _ = evaluate()
-        want = np.array(FIXED)
-        rec = dict(it=it + 1, minutes=(time.time() - t0) / 60, loss=loss, alive=float(alive.mean()), life=float(life.mean()), speed_err=float(np.abs(sp - want[:, 0])[alive].mean()) if alive.any() else None, turn_err=float(np.abs(tr - want[:, 1])[alive].mean()) if alive.any() else None)
+        alive, sp, tr, life, reach, beat = evaluate()
+        want, go = np.array(FIXED), alive & (np.array(FIXED)[:, 2] == 0)
+        gr = ~(np.array(FIXED)[:, 2] == 0)
+        rec = dict(it=it + 1, minutes=(time.time() - t0) / 60, loss=loss, alive=float(alive.mean()), life=float(life.mean()), speed_err=float(np.abs(sp - want[:, 0])[go].mean()) if go.any() else None, turn_err=float(np.abs(tr - want[:, 1])[go].mean()) if go.any() else None, sweep_cm=float(reach[gr].mean()), sweep_hz=float(beat[gr].mean()))
         log.write(json.dumps(rec) + '\n')
         log.flush()
-        print('EVAL', json.dumps(rec), ' '.join(f'({w[0]:g},{w[1]:g}):{alive[i::8].sum()}/4 {sp[i::8].mean():.1f} {tr[i::8].mean():+.1f}' for i, w in enumerate(FIXED[:8])), flush=True)
+        print('EVAL', json.dumps(rec), ' '.join(f'({w[0]:g},{w[1]:g}):{alive[i::10].sum()}/4 {sp[i::10].mean():.1f} {tr[i::10].mean():+.1f}' + (f' sweeps {reach[i::10].mean():.3f} cm {beat[i::10].mean():.1f} Hz' if w[2] else '') for i, w in enumerate(FIXED[:10])), flush=True)
         c = {'net': net.state_dict(), 'opt': opt.state_dict(), 'it': it + 1, 'var': state['var'], 'rec': rec, 'args': vars(a)}
-        score = rec['life'] - 0.2 * ((rec['speed_err'] or 0) + (rec['turn_err'] or 0))
+        score = rec['life'] - 0.2 * ((rec['speed_err'] or 0) + (rec['turn_err'] or 0)) - 0.1 * abs(rec['sweep_hz'] - 5)
         if score > best:
             best = score
             torch.save(c, os.path.join(a.out, 'best.pt'))
