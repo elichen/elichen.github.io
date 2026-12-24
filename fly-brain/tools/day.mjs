@@ -19,11 +19,12 @@ const D=new Day(mujoco,m,d,W,F,b,n,seed*7919);
 if(process.env.HELPLESS)D.helpless=true; if(process.env.NUMB)D.numb=true; // the body's sensory neurons stay silent
 if(process.env.WAVETEST){ // the hand table: per side and speed, a standing fly, far from the things on the table. How far the hand still is when the fly leaves the table, and how near it ever comes
   const trials=+process.env.WAVETEST,mean=a=>a.length?a.reduce((x,y)=>x+y)/a.length:NaN;
-  for(const [name,side] of [['front',0],['left',1.2],['right',-1.2]])for(const sp of [15,30,45,60]){let jumps=0,fast=0,touched=0,gone=[],near=[];
-    for(let i=0;i<trials;i++){D.hunger=0;D.bored=0;D.dust.clear();D.reset(-80,-60,D.rnd()*6.28);D.calm();const t0=D.t;while(D.t<t0+.8){D.goal=null;D.bored=0;D.step();}D.goal=null;D.bored=0;D.jumps=D.fastJumps=D.touched=0;D.wave(side,sp);let off=null,min=99;
-      while(D.object){D.bored=0;D.step();const o=D.object;if(!o)break;const q=F.position();min=Math.min(min,Math.hypot(...q.map((v,k)=>v-o.at[k])));if(off===null&&D.life.mode==='launch')off=o.s;}
-      if(D.jumps)jumps++;if(D.fastJumps)fast++;touched+=D.touched;if(off!==null)gone.push(off);near.push(min);}
-    console.log(JSON.stringify({side:name,speed:sp,trials,jumped:jumps,fast,left:gone.length,touched,handAt:+mean(gone).toFixed(1),nearest:+mean(near).toFixed(1),least:+Math.min(...near).toFixed(1)}));}
+  const degOf=s=>2*Math.atan2(4.2,Math.max(s-1.1,.5))*180/Math.PI,gfSet=new Set(n.life.GF);
+  for(const [name,side] of [['front',0],['left',1.2],['right',-1.2]])for(const sp of [15,30,45,60]){let jumps=0,fast=0,touched=0,gone=[],near=[],gfDeg=[],leftDeg=[];
+    for(let i=0;i<trials;i++){D.hunger=0;D.bored=0;D.dust.clear();D.reset(-80,-60,D.rnd()*6.28);D.calm();const t0=D.t;while(D.t<t0+.8){D.goal=null;D.bored=0;D.step();}D.goal=null;D.bored=0;D.jumps=D.fastJumps=D.touched=0;D.wave(side,sp);let off=null,gfAt=null,min=99;
+      while(D.object){D.bored=0;const spk=D.step();const o=D.object;if(!o)break;if(gfAt===null)for(let j=1;j<spk.length;j+=2)if(gfSet.has(spk[j])){gfAt=o.s;break;}const q=F.position();min=Math.min(min,Math.hypot(...q.map((v,k)=>v-o.at[k])));if(off===null&&D.life.mode==='launch')off=o.s;}
+      if(D.jumps)jumps++;if(D.fastJumps)fast++;touched+=D.touched;if(gfAt!==null)gfDeg.push(degOf(gfAt));if(off!==null){gone.push(off);leftDeg.push(degOf(off));}near.push(min);}
+    console.log(JSON.stringify({side:name,speed:sp,trials,jumped:jumps,fast,left:gone.length,touched,handAt:+mean(gone).toFixed(1),gfDeg:+mean(gfDeg).toFixed(1),leftDeg:+mean(leftDeg).toFixed(1),nearest:+mean(near).toFixed(1),least:+Math.min(...near).toFixed(1)}));}
   process.exit(0);
 }
 for(const [x,y] of FOODS)D.addFood(x,y);

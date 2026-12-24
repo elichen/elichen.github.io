@@ -13,7 +13,7 @@ import time
 import numpy as np
 import torch
 from env import Flies, moments, DT
-from model import Cord, MUSCLE_KEEP, shuffled, shuffled_like
+from model import Cord, MUSCLE_KEEP, rewiring
 
 p = argparse.ArgumentParser()
 p.add_argument('--data', default='cord.npz')
@@ -30,7 +30,7 @@ p.add_argument('--rough', type=float, default=0, help='share of starts that are 
 p.add_argument('--recorded', help='walk.npz of targets.py: real flies walk before the cord, in place of the policy')
 p.add_argument('--since', type=int, default=0, help='a run that goes on with a new teacher: help and learning rate count from this iteration')
 p.add_argument('--rates', type=float, default=1e-3)
-p.add_argument('--rewire', action='store_true')
+p.add_argument('--rewire', nargs='?', const='all', choices=['all', 'near'], help='controls: model.py, shuffled and shuffled_near')
 p.add_argument('--seed', type=int, default=0)
 p.add_argument('--load')
 p.add_argument('--init', nargs=2, help='another checkpoint and its cord.npz: cells and cell types that are also here start from its numbers')
@@ -44,7 +44,7 @@ evals = Flies(len(FIXED), min(a.workers, 8), a.seed + 1, fixed=FIXED)
 J, pose = moments()
 dev = 'cuda' if torch.cuda.is_available() else 'cpu'
 torch.manual_seed(a.seed)
-net = Cord(a.data, J, pose, (shuffled_like(a.init[1]) if a.init else shuffled) if a.rewire else None, a.seed).to(dev)
+net = Cord(a.data, J, pose, rewiring(a.rewire, a.init and a.init[1]), a.seed).to(dev)
 opt = torch.optim.Adam([{'params': [net.across, net.rest, net.force], 'lr': a.lr}, {'params': [net.gain, net.bias, net.tau, net.strength, net.tune, net.sbias], 'lr': a.lr}])
 state = {'it': 0, 'var': torch.full((3, 8), 0.05, device=dev)}
 if a.init and not a.load:
@@ -65,7 +65,7 @@ if a.load:
     if 'opt' in c:
         opt.load_state_dict(c['opt'])
         state = {'it': c['it'], 'var': c['var'].to(dev)}
-print(f'{net.n} neurons, {net.W.values().numel()} connections (fixed), {sum(q.numel() for q in net.parameters())} fitted numbers, {"REWIRED" if a.rewire else "real wiring"}, {dev}', flush=True)
+print(f'{net.n} neurons, {net.W.values().numel()} connections (fixed), {sum(q.numel() for q in net.parameters())} fitted numbers, {f"REWIRED ({a.rewire})" if a.rewire else "real wiring"}, {dev}', flush=True)
 gpu = lambda x: torch.as_tensor(np.array(x), device=dev)
 
 

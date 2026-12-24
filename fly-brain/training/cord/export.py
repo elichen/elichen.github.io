@@ -7,12 +7,12 @@ import sys
 import numpy as np
 import torch
 from env import moments
-from model import Cord, shuffled, shuffled_like
+from model import Cord, rewiring
 
 ckpt, data, out, *old = sys.argv[1:5]
 c = torch.load(ckpt, map_location='cpu', weights_only=False)
 J, pose = moments()
-net = Cord(data, J, pose, (shuffled_like(old[0]) if old else shuffled) if c['args']['rewire'] else None, c['args']['seed'])
+net = Cord(data, J, pose, rewiring(c['args']['rewire'], *old), c['args']['seed'])
 net.load_state_dict(c['net'], strict=False)
 z = np.load(data)
 with torch.no_grad():

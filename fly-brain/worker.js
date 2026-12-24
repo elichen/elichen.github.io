@@ -7,7 +7,7 @@ import { loadCord, CordWalker } from './cord.js';
 import { Flyer } from './flyer.js';
 import { addThings } from './things.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e64f37e9154ed56de609d27bf304e20c10839598/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/4e1c4f3fc7cd23c7573cad6aaea2384c4cedb5ba/fly-brain/';
 
 const BUDGET = 25, STEP = 1e-4, SLOW = 0.02, BLUR = 12, BLUR_EVERY = 2;
 let timeScale = 1, wings = [], ring = null, ringAt = 0, ctrlCount = 0;

@@ -3,8 +3,9 @@
 // From the connectome model (BANC, one brain and nerve cord for everything):
 //   walking drive  P9 -> oDN1 sets walk or stand.        stopping   sugar on the mouth cuts oDN1 (Sapkal et al. 2024).
 //   feeding        sugar -> MN9 and other mouth motor neurons -> mouth joints.
+//   seeing         691 directions per eye -> local motion -> T4, T5 and OFF columnar neurons -> BANC's optic lobes -> LPLC2, LC4, LPLC1, LPLC4.
 //   jump           an object growing in an eye -> giant fiber (DNp01) -> the jump muscle's motor neuron -> the escape: one spike, one jump, as in the fly.
-//                  -> DNp04 and DNp11 -> the voluntary kind of takeoff.
+//                  -> DNp04 (front) or DNp11 (back) -> the voluntary kind of takeoff.
 //   dodge          an object growing in one eye -> DNp03 on that side -> saccade away.
 //   cleaning       dust on the eye -> its bristle neurons -> the neurons that BANC labels antennal grooming (DNg62, DNge011, DNge012, DNge078) -> the nerve
 //                  cord, which moves the front legs (cord.js). The same touch lowers oDN1, so the fly stops to clean itself.
@@ -14,12 +15,14 @@
 //   the wish       hunger and boredom rise with time; they turn P9 on. A hungry fly does not know where sugar is: it wanders until a drop is near enough to see,
 //                  or until its mouth touches one. When a drop runs out, it searches round the place in loops, as recorded, by its own count of its steps (search.js).
 //   the way        walk or fly toward the goal: a compass, not the brain. Near: walk. Far: fly.
-//   the eye        an object's expansion rate (LC4, LPLC1, LPLC4) and size (LPLC2) set the looming neurons' input.
+//   the early eye  photoreceptors and non-spiking lamina and medulla cells are not in the spiking model; eye.js computes local contrast and four-direction motion
+//                  across 691 facets per eye (5.2 deg apart) and drives BANC's retinotopic T4, T5 and OFF columnar cells, with no object position, size or speed.
 //   the movement   flybody's walking and flight policies, with the stated handovers in life.js.
 import { Life, TAKEOFF, ESCAPE } from './life.js';
 import { nearThing, BOUNDS, HAND } from './things.js';
 import { Dust } from './dust.js';
 import { Search, SEEN_AT } from './search.js';
+import { Eye, hitBox, SILENCED_NAN } from './eye.js';
 
 // Brain -> mouth. Each joint has the muscles McKellar et al. 2020 (eLife 9:e54978) found move it, named by their
 // motor neurons (BANC names them; tools/export_neurons.py). A muscle's activation is 1 - exp(-r / R_HALF) of its motor
@@ -74,12 +77,8 @@ const TAU_ODN1 = 0.2, TAU_FAST = 0.05;   // s, rate filters
 // to the wing power motor neurons that it touches (a chemical synapse in the fly, but one that follows spike for spike), and between the two giant fibers (coupled through
 // the giant commissural interneurons; one-to-one is our choice). In steps of 0.1 ms: 0.8 ms to the jump muscle, 1.4 ms to the wing muscles, as recorded there (Augustin et al. 2019).
 const LINKS = { gf: 2, ttm: 8, psi: 5, dlm: 9 };
-const SLOW_JUMP = 60;                    // Hz, mean of DNp04 and DNp11 on one side: they pass it at about 40% of full expansion input
+export const SLOW_DNP04 = 38, SLOW_DNP11 = 60;   // Hz: localized looms drive anterior DNp04 or posterior DNp11 separately (Dombrovski et al. 2023); DNp11 also gets direct Tm4/T2 background
 const DODGE = 60, REFRACTORY = 0.3, SACCADE_PEAK = 43, SD = 0.04 / 2.355;
-const LOOM_HZ = 100, LOOM_FULL = 2, FRONT = 0.25;   // full rate at 2 rad/s: looming neurons respond well before contact (our choice)
-// Ache et al. 2019: the giant fiber adds a part that follows how fast the object grows (from LC4) and a part that is a Gaussian of its size (from LPLC2).
-// The Gaussian's centre and width are our choices; one LPLC2 neuron sees at most 60 deg (Klapoetke et al. 2017).
-const SIZE_PEAK = 60 * Math.PI / 180, SIZE_SD = 15 * Math.PI / 180, GROWS = 0.2;   // rad, rad, rad/s
 const TURN_WALK = 4, TURN_FLY = 8, WALK_RAMP = 2;
 const EXTEND = { rostrum: -1, haustellum: -1, labrum_left: 1, labrum_right: 1 };
 const TILTED = 0.8;                      // up (cos of the body's tilt) below which a walking fly is not on its feet; walking stays above it
@@ -111,6 +110,7 @@ export class Day {
         Object.assign(this, { mj: mujoco, model, data, brain, W: walker, F: flyer, n: neurons, rngState: seed >>> 0 || 1 });
         this.life = new Life(mujoco, model, data, walker, flyer);
         brain.set_adaptation(ADAPT.step, ADAPT.tau);
+        for (const i of SILENCED_NAN) brain.set_silenced(i, true);
         this.life.rnd = () => this.rnd();
         if (mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM.value, 'thing_bowl') >= 0) {     // the model has the things and the visitor's hand (things.js)
             const o = () => this.object;
@@ -135,11 +135,12 @@ export class Day {
         for (const g of gf) { for (const h of gf) if (h !== g) brain.link(g, h, LINKS.gf); for (const t of ttm) if (side(t) === side(g)) brain.link(g, t, LINKS.ttm); for (const p of psi) brain.link(g, p, LINKS.psi); }
         for (const p of psi) for (const w of dlm) if (side(w) !== side(p)) brain.link(p, w, LINKS.dlm);
         this.jumpCells = ttm;
-        this.slowL = group([...N.DNp04.left, ...N.DNp11.left], TAU_FAST); this.slowR = group([...N.DNp04.right, ...N.DNp11.right], TAU_FAST);
-        this.groups = [...Object.values(this.mouth), this.oDN1, this.GF, this.dnL, this.dnR, this.slowL, this.slowR];
-        // the eye's two kinds of input, per side: neurons that follow how fast an object grows, and LPLC2, which follows its size
-        this.eye = { left: Object.values(neurons.looms).flatMap(v => v.left), right: Object.values(neurons.looms).flatMap(v => v.right), sizeleft: L.LPLC2.left, sizeright: L.LPLC2.right };
-        this.foods = []; this.input = { left: 0, right: 0, sizeleft: 0, sizeright: 0 }; this.brainBase = 0;
+        this.dn04L = group(N.DNp04.left, TAU_FAST); this.dn04R = group(N.DNp04.right, TAU_FAST);
+        this.dn11L = group(N.DNp11.left, TAU_FAST); this.dn11R = group(N.DNp11.right, TAU_FAST);
+        this.slowL = { rate: 0 }; this.slowR = { rate: 0 };
+        this.groups = [...Object.values(this.mouth), this.oDN1, this.GF, this.dnL, this.dnR, this.dn04L, this.dn04R, this.dn11L, this.dn11R];
+        this.eye = new Eye();
+        this.foods = []; this.brainBase = 0;
         this.dust = new Dust(mujoco, model, data, () => this.rnd()); this.dustHz = { left: 0, right: 0 };
         this.groom = (neurons.groom?.cells || []).map(i => group([i], TAU_FAST)); this.groups.push(...this.groom);
         const joint = k => { const j = id('mjOBJ_JOINT', 'walker/' + k); return { q: m.jnt_qposadr[j], v: m.jnt_dofadr[j], lo: m.jnt_range[2 * j], hi: m.jnt_range[2 * j + 1] }; };
@@ -166,7 +167,7 @@ export class Day {
         this.hunger = this.hunger ?? 0.4; this.bored = this.bored ?? 0;
         this.goal = this.search = null; this.walking = false; this.eating = null; this.v = 0; this.setP9(0); this.setSugar(false);
         this.saccade = null; this.upsideDown = 0; this.tilted = 0; this.tries = 0;
-        this.object = null; this.prevSize = null; for (const k in this.eye) this.applyEye(k, 0);
+        this.object = null; this.placeHand(); this.eye.reset(this.brain, this.lumFn());
     }
 
     // Reset: a new day from the start, as on loading the page.
@@ -180,11 +181,14 @@ export class Day {
 
     // Back to rest: for Reset, and for tools that want trials from rest. The day itself never needs it now that the model adapts (ADAPT).
     calm() {
+        this.eye.clear(this.brain);
         this.brainBase += this.brain.step_count(); this.brain.reset();
+        for (const i of SILENCED_NAN) this.brain.set_silenced(i, true);
         for (const g of this.groups) g.rate = 0;
+        this.slowL.rate = this.slowR.rate = 0;
         for (const i of this.n.life.P9) this.brain.set_rate(i, this.p9 || 0);
         for (const i of this.n.life.sugar) this.brain.set_rate(i, this.sugar ? SUGAR_HZ : 0);
-        for (const k in this.eye) for (const i of this.eye[k]) this.brain.set_rate(i, this.input[k]);
+        this.eye.reset(this.brain, this.lumFn());
         this.dustHz = { left: -1, right: -1 }; this.itch();
         if (this.feels) { for (const l of this.legSense) l.hz = {}; this.beatSense.hz = -1; this.feel(0); }   // the engine keeps its rates through a reset: nothing is assumed, feel() sets every one again
     }
@@ -214,7 +218,6 @@ export class Day {
 
     setP9(hz) { if (this.p9 === hz) return; this.p9 = hz; for (const i of this.n.life.P9) this.brain.set_rate(i, hz); }
     setSugar(on) { if (this.sugar === on) return; this.sugar = on; for (const i of this.n.life.sugar) this.brain.set_rate(i, on ? SUGAR_HZ : 0); }
-    applyEye(side, hz) { if (this.input[side] === hz) return; this.input[side] = hz; for (const i of this.eye[side]) this.brain.set_rate(i, hz); }
 
     addFood(x, y, r = 0.45, amount = 1) { this.foods.push({ x, y, r, amount }); }
     // the visitor waves a hand at the fly: fromSide is the angle from the fly's heading, positive to its left, 0 = the front. It comes low over the table and never reaches the fly.
@@ -228,7 +231,7 @@ export class Day {
             if (ahead > 0 && beside < R && ahead < dist + r) up = Math.max(up, Math.min(1, Math.atan2(top + 1, Math.max(STOPS, ahead - r))));
         }
         this.object = { aim, from: [Math.cos(up) * Math.cos(a), Math.cos(up) * Math.sin(a), Math.sin(up)], a, dist, s: dist, v: 0, speed, held: 0, back: false, touched: false };
-        this.prevSize = null; this.placeHand();
+        this.placeHand();
     }
 
     moveHand(dt) {
@@ -259,18 +262,17 @@ export class Day {
         for (let i = 0; i < 4; i++) d.mocap_quat[4 * w.k + i] = q[i];
     }
 
-    see(dt) {
+    lumFn() {
         const o = this.object;
-        if (!o) { for (const k in this.eye) this.applyEye(k, 0); return; }
-        const x = this.data.xpos, b = this.head, dx = o.p[0] - x[3 * b], dy = o.p[1] - x[3 * b + 1], dz = o.p[2] - x[3 * b + 2], dist = Math.hypot(dx, dy, dz);
-        const size = 2 * Math.atan2(HAND.half[1], Math.max(dist, HAND.half[1])), grow = this.prevSize === null ? 0 : (size - this.prevSize) / dt;
-        this.prevSize = size;
-        const az = wrap(Math.atan2(dy, dx) - this.life.heading()), overhead = Math.hypot(dx, dy) < dz * 0.6;
-        const seen = overhead || Math.abs(az) <= 2.5, steps = x => 10 * Math.round(LOOM_HZ / 10 * Math.min(1, Math.max(0, x)));   // steps of 10 Hz: setting hundreds of rates each ms is slow
-        const hz = seen ? steps(grow / LOOM_FULL) : 0, big = seen && grow > GROWS ? steps(Math.exp(-((size - SIZE_PEAK) ** 2) / (2 * SIZE_SD ** 2))) : 0;
-        const left = overhead || az > -FRONT, right = overhead || az < FRONT;
-        this.applyEye('left', left ? hz : 0); this.applyEye('sizeleft', left ? big : 0);
-        this.applyEye('right', right ? hz : 0); this.applyEye('sizeright', right ? big : 0);
+        if (!o) return () => 1;
+        const x = this.data.xpos, b = this.head, ox = x[3 * b], oy = x[3 * b + 1], oz = x[3 * b + 2];
+        const h = this.life.heading(), cosH = Math.cos(h), sinH = Math.sin(h), at = o.at, axes = o.axes;
+        return (lx, ly, lz) => hitBox(ox, oy, oz, lx * cosH - ly * sinH, lx * sinH + ly * cosH, lz, at, axes, HAND.half) ? 0.18 : 1;
+    }
+
+    see() {
+        if (Math.round(this.t * 1000) % FEEL_EVERY) return;
+        this.eye.step(this.brain, this.lumFn(), !!this.object);
     }
 
     somewhere(why, from = null, atLeast = 0) { for (;;) { const x = (2 * this.rnd() - 1) * TABLE.x, y = (2 * this.rnd() - 1) * TABLE.y; if (isClear(x, y) && (!from || Math.hypot(x - from[0], y - from[1]) >= atLeast)) return { x, y, why }; } }
@@ -319,6 +321,8 @@ export class Day {
         for (let s = 1; s < spikes.length; s += 2) if (this.jumpCells.includes(spikes[s])) spring = true;
         for (let s = 1; s < spikes.length; s += 2) { const l = this.of.get(spikes[s]); if (l) for (const g of l) g.count++; }
         for (const g of this.groups) { const a = Math.exp(-dt / g.tau); g.rate = g.rate * a + (1 - a) * g.count / g.cells.length / dt; }
+        this.slowL.rate = Math.max(this.dn04L.rate, this.dn11L.rate);
+        this.slowR.rate = Math.max(this.dn04R.rate, this.dn11R.rate);
         this.t += dt;
         const air = life.mode !== 'walk' && life.mode !== 'raise' && life.mode !== 'push';
         this.hunger = Math.min(1, this.hunger + HUNGER_RATE * dt);
@@ -356,7 +360,7 @@ export class Day {
         if (this.goal && !this.goal.food && !this.goal.leg && dist < ARRIVED && !air) this.goal = null;
         // the jump: one spike of the jump muscle's motor neuron, also when the wings of a slow takeoff still go up; DNp04 and DNp11 start the slow one
         if (!this.noJump && (life.mode === 'walk' || life.mode === 'raise')) {
-            const slow = life.mode === 'walk' && Math.max(this.slowL.rate, this.slowR.rate) > SLOW_JUMP;
+            const slow = life.mode === 'walk' && (Math.max(this.dn04L.rate, this.dn04R.rate) > SLOW_DNP04 || Math.max(this.dn11L.rate, this.dn11R.rate) > SLOW_DNP11);
             if ((spring || slow) && life.up() > TILTED && life.takeOff(spring ? ESCAPE : TAKEOFF)) {
                 this.goal = this.goal?.why === 'escape' ? this.goal : this.away();
                 if (!this.jumping) this.jumps = (this.jumps || 0) + 1;

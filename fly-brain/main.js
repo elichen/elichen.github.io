@@ -7,7 +7,7 @@ import { hand as makeHand } from './hand.js';
 import { isClear, TABLE, START } from './day.js';
 import { WingSound } from './audio.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/e64f37e9154ed56de609d27bf304e20c10839598/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/4e1c4f3fc7cd23c7573cad6aaea2384c4cedb5ba/fly-brain/';
 
 const css = name => getComputedStyle(document.body).getPropertyValue(name).trim();
 if (new URLSearchParams(location.search).get('palette')) document.body.dataset.palette = new URLSearchParams(location.search).get('palette');

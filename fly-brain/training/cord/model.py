@@ -148,6 +148,28 @@ def shuffled(z, rng):
     return col
 
 
+def shuffled_near(z, rng):
+    """A narrower control: a connection's new source is also of the same segment (neuromere) and side. Every cell keeps how many synapses it gets from
+    each segment, side and kind, so the legs stay as separate and as coupled as they are; which cell inside talks to whom does not."""
+    near = np.array([f'{s}|{l}|{c}|{bool(m)}|{n}|{d}|{g > 0}' for s, l, c, m, n, d, g in zip(z['sense'], z['leg'], z['command'], z['muscle'], z['neuromere'], z['side'], z['sign'])])
+    col = z['col'].copy()
+    for k in np.unique(near):
+        e = np.flatnonzero(near[z['col']] == k)
+        col[e] = col[e][rng.permutation(len(e))]
+    return col
+
+
+def rewiring(how, old=None):
+    """what a run's --rewire means (True in runs before 2026-12-24 = all)"""
+    if not how:
+        return None
+    if how == 'near':
+        assert not old
+        return shuffled_near
+    assert how in ('all', True), f'unknown rewire mode: {how}'
+    return shuffled_like(old) if old else shuffled
+
+
 def shuffled_like(old):
     """The same scramble, for a run that starts from a scrambled cord trained on another cord.npz: connections that were already there keep
     their scrambled source, and only the new ones are scrambled now."""
