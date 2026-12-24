@@ -24,12 +24,16 @@
 <tr><td>Silverstone</td><td>1:29.6</td><td>1:54.4</td><td>1:24.3 (2020)</td></tr>
 <tr><td>Interlagos</td><td>1:10.5</td><td>1:32.4</td><td>1:07.5 (2019)</td></tr>
 </table>
-<p>A lap at the full limit of this car's tires would be about 2% faster than the network's. The circuits here are flat and the car has no gearbox, tire temperatures or kerbs, so these are not like-for-like with real cars.</p>
+<p>A lap at the full limit of this car's tires would be about 2% faster than the network's. The circuits here are flat and the physics model omits gear changes, tire temperatures and raised kerbs, so these are not like-for-like with real cars.</p>
 
 <h2>Racing it</h2>
 <p>The network starts on pole on the racing line, you start alongside one row back, and the race begins rolling, as it was trained to start. The cars pass through each other: the network has never seen another car, so it would not know to avoid you, and you could not block it fairly.</p>
 <p>The network drives with smooth inputs; a key is all or nothing, and at the limit that spins you. So your inputs get help the network drives without. A full key asks for the steering at which this car corners hardest at its current speed (measured from the simulation, minus 5%), so it turns as hard as the network does. When you brake and steer at once, the brake eases off to leave the tires the grip your steering asks for, so you can trail-brake into a corner. The throttle has traction control: out of slow corners, full power would overwhelm the rear tires. And your steering counter-steers for you when the car slides beyond the slip of normal cornering at the limit. With these, a scripted driver pressing keys along the network's line spun 7 times in the 22 circuits; without them, 861 times. Your car's physics are exactly the network's.</p>
 <p>Off the asphalt the grass has less grip and slows you down; spin, stop, or hit the wall and you are put back on the track after a moment.</p>
+
+<h2>What you hear</h2>
+<p>Turn on Sound and switch from Onboard to TV as the car passes a camera. In the cockpit, the engine pitch follows the speed and the eight gears on the dash. Trackside, you also hear the Doppler effect as the car approaches and pulls away. The tires start to squeal as they slip, and rumble when a wheel crosses a painted kerb.</p>
+<p>The engine and track sounds were generated with <a href="https://deploymentsafety.openai.com/sound">OpenAI Sound</a>. The game blends them in your browser as you drive.</p>
 
 <h2>The circuits</h2>
 <p>The circuits come from the TUM racetrack database (Technical University of Munich): each is a centerline with the width of the asphalt on either side, measured from satellite images, and a minimum-curvature racing line. They are flat: Spa has no Eau Rouge climb here, and at Suzuka the crossover is a crossing.</p>

@@ -197,11 +197,13 @@ export function buildCircuit(c, racing, palette, tex) {
 
     // kerbs on corners, both sides
     const kerbMat = std({ map: tex.kerb, roughness: 0.7 });
+    const kerbs = new Uint8Array(c.n);
     for (const [a, b] of runs(c.n, i => {
         for (let o = -6; o <= 6; o++) if (Math.abs(c.k[(i + o + c.n) % c.n]) > 1 / 280) return true;
         return false;
     })) {
         if (b - a < 6) continue;
+        for (let i = a; i < b; i++) kerbs[i % c.n] = 1;
         const opts = { from: a, to: b, closed: false };
         add(ribbon(c, i => c.wl[i] + 0.2, i => c.wl[i] + 1.5, 0.03, 8, opts), kerbMat);
         add(ribbon(c, i => -c.wr[i] - 1.5, i => -c.wr[i] - 0.2, 0.03, 8, opts), kerbMat);
@@ -408,10 +410,13 @@ export function buildCircuit(c, racing, palette, tex) {
         const nx = -c.ty[i], ny = c.tx[i];
         const px = c.x[i] + nx * o, py = c.y[i] + ny * o;
         if (near(px, py, i, 40, 40) < 8) continue;
-        cameras.push({ i, s: c.s[i], pos: toWorld(px, py, 5 + Math.random() * 5) });
+        // The TV shot pans to follow the car, but its stereo mic stays fixed.
+        const right = toWorld(-side * c.tx[i], -side * c.ty[i]);
+        cameras.push({ i, s: c.s[i], pos: toWorld(px, py, 5 + Math.random() * 5), right });
     }
 
-    return { world, setLights, cameras, startFrame, i0, bounds: { minX, maxX, minY, maxY } };
+    const hasKerb = (x, y) => kerbs[nearestCenter(c, x, y)];
+    return { world, setLights, cameras, hasKerb, startFrame, i0, bounds: { minX, maxX, minY, maxY } };
 }
 
 function nearestCenter(c, x, y) {

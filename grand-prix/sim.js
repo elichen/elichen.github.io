@@ -11,7 +11,8 @@
 
 export const DT = 0.02;
 const STEER_MAX = 0.38, STEER_RATE_MAX = 1.8;
-const CENTER_ALLOWANCE = 1.2, MAP_TOLERANCE = 0.15;
+export const CENTER_ALLOWANCE = 1.2;
+const MAP_TOLERANCE = 0.15;
 const SCALE = 0.76;  // the speed profile scale the policy was trained to read
 
 // vehicle_params.py
@@ -45,6 +46,13 @@ function ellipse(fx, fy, cx, cy) {
     return [fx * s, fy * s, util * s];
 }
 
+// Front and rear tire slip in radians, also used for the sound of tire scrub.
+export function slipAngles(state) {
+    const [, , , u, v, r, steer] = state;
+    const safeU = Math.max(u, 4);
+    return [steer - Math.atan2(v + LF * r, safeU), -Math.atan2(v - LR * r, safeU)];
+}
+
 // Body forces from the tires and aero; also fills `out` with diagnostics.
 export function forces(state, grip = 1, extraDrag = 0, out = null) {
     const [, , , u, v, r, steer, throttle, brake] = state;
@@ -54,8 +62,7 @@ export function forces(state, grip = 1, extraDrag = 0, out = null) {
     const load = M * G + downforce;
     const rolling = (ROLLING + extraDrag) * load * Math.tanh(u / 2);
     const engine = throttle * Math.min(DRIVE_MAX, POWER / safeU);
-    const alphaF = steer - Math.atan2(v + LF * r, safeU);
-    const alphaR = -Math.atan2(v - LR * r, safeU);
+    const [alphaF, alphaR] = slipAngles(state);
     const fracStatic = LR / WB, fracAero = (LR - AERO_OFFSET) / WB;
     let ax = 0, fxTotal = 0, bodyY = 0, moment = 0, utilF = 0, utilR = 0, rear = null;
     for (let k = 0; k < 2; k++) {

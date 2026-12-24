@@ -2,7 +2,9 @@ import { loadAll, DT } from './sim.js';
 import { Race } from './race.js';
 import { View } from './render.js';
 import { Controls } from './input.js';
-import { Engine } from './audio.js';
+import { Engine, gearFor } from './audio.js';
+
+export { gearFor };
 
 // TUM racetrack-database names -> what people call them
 const CIRCUITS = {
@@ -64,7 +66,10 @@ const fmt = t => {
 const state = { track: null, laps: 1, race: null, phase: 'picker', prev: null, acc: 0, lightsAt: 0 };
 const view = new View($('view'), PALETTES.A);
 const controls = new Controls($('touch'));
-const engine = new Engine();
+const engine = new Engine(() => {
+    $('sound').setAttribute('aria-pressed', 'false');
+    flash('Sound unavailable');
+});
 let data;
 
 async function init() {
@@ -215,8 +220,11 @@ function loop(now) {
         }
         view.frame(race, state.prev, state.phase === 'grid' ? 1 : state.acc / DT, dt);
         hud(race);
-        engine.update(race.you, race.ai, view.camera, view.cars, state.watch);
-        if (race.phase === 'finished' && state.phase !== 'done') finish(race);
+        if (race.phase === 'finished') {
+            if (state.phase !== 'done') finish(race);
+        } else {
+            engine.update(race, view, (now - state.lightsAt) / 1000);
+        }
     }
     requestAnimationFrame(loop);
 }
@@ -287,20 +295,15 @@ function hud(race) {
     if (state.map) { placeDot(state.map.ai, ai.state); placeDot(state.map.you, you.state); }
 }
 
-// 8 gears, shifting at 11,800 rpm; only for the display and the engine sound
-const GEAR_TOP = [0, 22, 32, 41, 50, 60, 70, 80, 200];
-export function gearFor(u) {
-    for (let g = 1; g <= 8; g++) if (u < GEAR_TOP[g]) return g;
-    return 8;
-}
-
+let resultsTimer;
 function finish(race) {
     state.phase = 'done';
+    engine.stop(0.6);
+    resultsTimer = setTimeout(() => { $('results').hidden = false; $('again').focus(); }, 1200);
     const you = race.you, ai = race.ai;
     if (state.watch) {
         $('results-title').textContent = `The AI: ${fmt(ai.finish)}`;
         $('results-table').innerHTML = ai.lapTimes.map((t, k) => `<tr><td>Lap ${k + 1}</td><td>${fmt(t)}</td></tr>`).join('');
-        setTimeout(() => { $('results').hidden = false; $('again').focus(); }, 1200);
         return;
     }
     const won = race.winner === 'you';
@@ -310,10 +313,10 @@ function finish(race) {
     $('results-table').innerHTML = rows.map(([car, name], k) => `
         <tr><td>${k + 1}. ${name}</td><td>${k ? '+' + (car.finish - rows[0][0].finish).toFixed(3) : fmt(car.finish)}</td></tr>
         <tr class="sub"><td colspan="2">${car.lapTimes.length > 1 ? `best lap ${fmt(best(car))}` : `lap ${fmt(car.lapTimes[0])}`}</td></tr>`).join('');
-    setTimeout(() => { $('results').hidden = false; $('again').focus(); }, 1200);
 }
 
 function toPicker() {
+    clearTimeout(resultsTimer);
     state.phase = 'picker';
     state.race = null;
     $('hud').hidden = true;
@@ -354,6 +357,7 @@ $('sound').addEventListener('click', () => {
     const on = engine.toggle();
     $('sound').setAttribute('aria-pressed', String(on));
 });
+document.addEventListener('visibilitychange', () => engine.sync());
 
 const about = $('about');
 const closeAbout = () => { about.classList.remove('open'); about.inert = true; };
