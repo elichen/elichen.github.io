@@ -2,7 +2,7 @@ import { CENTER_ALLOWANCE, slipAngles } from './sim.js';
 
 // The dash and the sound share a virtual eight-speed gearbox. The physics
 // model has a continuous power curve, so this never changes the car's speed.
-const GEAR_TOP = [0, 22, 32, 41, 50, 60, 70, 80, 96]; // m/s at 11,800 rpm
+const GEAR_TOP = [0, 22, 32, 41, 50, 60, 70, 80, 96]; // m/s at 18,500 rpm
 const EFFECTS = ['idle', 'shift', 'blip', 'wind', 'tires', 'kerb', 'runoff', 'impact', 'stands'];
 const clamp = x => Math.max(0, Math.min(1, x));
 
@@ -31,6 +31,7 @@ class Motor {
         this.level = mix.ctx.createGain();
         this.level.gain.value = 0;
         this.filter.connect(this.pan).connect(this.level).connect(mix.bus);
+        this.level.connect(mix.reflection);
         // Offset the second car so two cars at equal revs don't phase-lock.
         const offset = rival ? 0.37 : 0;
         this.engine = mix.loop('engine', this.filter, offset);
@@ -65,7 +66,7 @@ class Motor {
             doppler = (343 + listener) / (343 + away);
         }
         this.distance = distance;
-        const cutoff = (onboard ? 5200 : 9200) * (0.51 + 0.49 * load) / (1 + distance / 48);
+        const cutoff = (onboard ? 6800 : 11900) * (0.51 + 0.49 * load) / (1 + distance / 75);
         this.filter.frequency.setTargetAtTime(cutoff, t, 0.045);
         this.pan.pan.setTargetAtTime(pan, t, 0.045);
         this.level.gain.setTargetAtTime(volume, t, 0.035);
@@ -78,7 +79,7 @@ class Motor {
         const gear = gearFor(speed);
         const out = car.out;
         const grid = gridProgress !== null;
-        const rpm = grid ? 4300 + 3200 * gridProgress : out ? 4100 : Math.max(4200, 11800 * speed / GEAR_TOP[gear]);
+        const rpm = grid ? 5100 + 6800 * gridProgress : out ? 4900 : Math.max(5100, 18500 * speed / GEAR_TOP[gear]);
         const load = grid ? 0.15 + 0.35 * gridProgress : out ? 0 : throttle;
         const doppler = this.position(car, focus, view, grid, load, t);
 
@@ -91,23 +92,24 @@ class Motor {
             this.lastShift = t;
             const up = gear > this.gear;
             this.mix.play('shift', this.filter, onboard ? 0.51 : 0.36, (up ? 1.19 : 0.94) * doppler);
-            if (up) this.cut = t + 0.055;
-            else this.mix.play('blip', this.filter, 0.36, rpm / 11000 * doppler);
+            if (up) this.cut = t + 0.048;
+            else this.mix.play('blip', this.filter, 0.36, rpm / 18000 * doppler);
         }
         this.gear = gear;
         this.out = out;
 
-        // Both loaded loops were tuned to 10,000 rpm (500 Hz firing rate).
-        const revs = rpm / 10000 * doppler * (this.rival ? 1.009 : 1);
-        const blend = clamp((rpm - 4200) / 3000);
+        // Both loaded loops were tuned to 18,000 rpm. A four-stroke V10 fires
+        // five times per turn, giving a 1,500 Hz exhaust note at that speed.
+        const revs = rpm / 18000 * doppler * (this.rival ? 1.009 : 1);
+        const blend = clamp((rpm - 5100) / 6400);
         const power = t < this.cut ? 0.16 : load;
         // Across a cut, switch pitch directly to the new microphone.
         const shot = view.mode === 'tv' ? view.tv : null;
-        const glide = this.shot === shot ? 0.028 : 0.002;
+        const glide = this.shot === shot ? 0.018 : 0.002;
         this.shot = shot;
-        this.idle(t, Math.min(1.6, rpm / 4250) * doppler, 0.64 * (1 - blend), glide);
-        this.engine(t, revs, (0.24 + 0.36 * blend) * (0.8 + 0.2 * power), glide);
-        this.exhaust(t, revs, blend * (0.12 + 0.8 * power) * (onboard ? 0.72 : 1), glide);
+        this.idle(t, Math.min(1.6, rpm / 5050) * doppler, 0.64 * (1 - blend), glide);
+        this.engine(t, revs, (0.32 + 0.25 * blend) * (0.8 + 0.2 * power), glide);
+        this.exhaust(t, revs, blend * (0.12 + 0.67 * power) * (onboard ? 0.87 : 1), glide);
     }
 }
 
@@ -121,6 +123,13 @@ class Mix {
         this.bus = ctx.createGain();
         this.bus.gain.value = 0.64;
         this.bus.connect(ctx.destination);
+        // Trackside microphones also pick up a quieter, delayed reflection
+        // from the barriers. Keep it out of the cockpit and chase mixes.
+        this.reflection = ctx.createDelay(0.15);
+        this.reflection.delayTime.value = 0.095;
+        this.echo = ctx.createGain();
+        this.echo.gain.value = 0;
+        this.reflection.connect(this.echo).connect(this.bus);
         this.focus = new Motor(this);
         this.wind = this.loop('wind');
         this.stands = this.loop('stands');
@@ -172,6 +181,7 @@ class Mix {
         const [x, y, , u, , , , , brake] = car.state;
         const speed = grid === null ? clamp(u / 92) : 0;
         const tv = view.mode === 'tv', onboard = view.mode === 'onboard';
+        this.echo.gain.setTargetAtTime(tv ? 0.23 : 0, t, 0.04);
         const wind = tv ? 0.54 / (1 + (this.focus.distance / 32) ** 2) : onboard ? 0.45 : 0.28;
         this.wind(t, 0.65 + 0.5 * speed, speed ** 1.55 * wind);
 
