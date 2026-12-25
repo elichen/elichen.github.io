@@ -1,31 +1,117 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Neural Cellular Automata | Anthropic Style</title>
-    <link rel="stylesheet" href="css/style.css">
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@2.3.0/dist/tf.min.js"></script>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#0b1425">
+    <meta name="description" content="Watch 192 simulated quadcopters grow a formation from one seed, then knock a hole in it. Every drone runs the same neural cellular automaton.">
+    <title>Growing Swarm</title>
+    <link rel="icon" href="mark.svg">
+    <link rel="stylesheet" href="swarm.css">
+    <script type="importmap">
+    { "imports": { "three": "../impact/vendor/three-0.170.0/three.module.min.js" } }
+    </script>
 </head>
 <body>
-    <div class="container">
-        <h1>Neural Cellular Automata</h1>
-        <canvas id="canvas"></canvas>
-        <div class="controls">
-            <label for="seedCount">Initial Seeds: <span id="seedValue">10</span></label>
-            <input type="range" id="seedCount" min="0" max="100" value="10">
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <symbol id="pause" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.4" fill="currentColor" stroke="none"/><rect x="14" y="4" width="5" height="16" rx="1.4" fill="currentColor" stroke="none"/></symbol>
+        <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.8Q6 2.8 8 4L20 11Q22 12 20 13L8 20Q6 21.2 6 19.2Z" fill="currentColor" stroke="none"/></symbol>
+        <symbol id="again" viewBox="0 0 24 24"><path d="M4 10a8.3 8.3 0 1 1 .85 6M4 4v6h6"/></symbol>
+        <symbol id="audio-on" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM15.5 8a5.8 5.8 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+        <symbol id="audio-off" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9.5l5 5m0-5-5 5"/></symbol>
+        <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+        <symbol id="shrink" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
+        <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5m0-9.5v.35" stroke-width="2.2"/></symbol>
+        <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+        <symbol id="gust" viewBox="0 0 24 24"><path d="M2 8h9a2.7 2.7 0 1 0-2.7-2.7M3.5 12H19a3 3 0 1 0-3-3M2 16h11a2.7 2.7 0 1 1-2.7 2.7"/></symbol>
+        <symbol id="links" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><circle cx="5" cy="5" r="2.1"/><circle cx="19" cy="5" r="2.1"/><circle cx="5" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1"/><path d="M6.5 6.5 9.7 9.7m4.6 0 3.2-3.2m-11 11 3.2-3.2m4.6 0 3.2 3.2"/></symbol>
+        <symbol id="home-view" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m10 6h-4m-6 10v-4M2 12h4"/></symbol>
+        <symbol id="altitude" viewBox="0 0 24 24"><path d="M5 20h14M12 3v13M7 8l5-5 5 5"/></symbol>
+        <symbol id="speed" viewBox="0 0 24 24"><path d="M4 18A9.5 9.5 0 1 1 20 18H4ZM12 14l4-6"/><circle cx="12" cy="14" r="1"/></symbol>
+        <symbol id="sphere" viewBox="0 0 36 36"><circle cx="18" cy="18" r="14.5"/><ellipse cx="18" cy="18" rx="14.5" ry="5.8"/><ellipse cx="18" cy="18" rx="6.6" ry="14.5"/><path d="M6.7 9q10.5 6 22.6 0M6.7 27q10.5-6 22.6 0"/></symbol>
+        <symbol id="torus" viewBox="0 0 36 36"><g transform="rotate(-26 18 18)"><ellipse cx="18" cy="18" rx="16.8" ry="10.1"/><ellipse cx="18" cy="17.7" rx="7.8" ry="3.5"/><path d="M12 15.4C5 11 1.7 17.5 4 23.5M12 20c-4 2-3.4 6.2.4 7.5M24 15.4c7-4.4 10.3 2.1 8 8.1M24 20c4 2 3.4 6.2-.4 7.5M18 21.2v6.7M18 7.9v6.3"/></g></symbol>
+        <symbol id="heart" viewBox="0 0 36 36"><path d="M18 31C16 29 3 20 3 13c0-8 10-11 15-4.2C23 2 33 5 33 13c0 7-13 16-15 18Z"/><path d="M18 8.8V31M18 9C8 1 7 19 18 31M18 9c10-8 11 10 0 22M3 13c2 6 12 5 15 3 3 2 13 3 15-3M8 22c5 3 9 2 10 1 1 1 5 2 10-1"/></symbol>
+        <symbol id="cube" viewBox="0 0 36 36"><path d="m18 2.7 13.4 7.6v15.4L18 33.3 4.6 25.7V10.3ZM4.6 10.3 18 18l13.4-7.7M18 33V18M4.6 18 18 25.7 31.4 18M11.3 6.5l13.4 7.6v15.4m-13.4 0V14.1l13.4-7.6"/></symbol>
+    </svg>
+    <main id="app">
+        <canvas id="sky" aria-label="Interactive 3D drone swarm. Drag to orbit, scroll or pinch to zoom, tap a group to disrupt it."></canvas>
+        <div class="vignette"></div>
+        <header>
+            <div>
+                <h1><img src="mark.svg" alt="">Growing Swarm</h1>
+                <div class="telemetry">
+                    <span class="status"><i></i><span id="active">Starting…</span></span>
+                    <span title="Mean altitude"><svg><use href="#altitude"/></svg><span id="alt">— m</span></span>
+                    <span title="Root mean square speed"><svg><use href="#speed"/></svg><span id="velocity">— m/s</span></span>
+                </div>
+            </div>
+            <div class="utilities">
+                <button id="about" class="text-btn" aria-label="How it works"><svg><use href="#info"/></svg><span>How it works</span></button>
+                <button id="sound" class="round" title="Turn on rotor sound" aria-label="Rotor sound" aria-pressed="false"><svg><use href="#audio-off"/></svg></button>
+                <button id="fullscreen" class="round" title="Full screen (F)" aria-label="Full screen"><svg><use href="#expand"/></svg></button>
+            </div>
+        </header>
+        <div id="loading" role="status"><img src="mark.svg" alt="">Preparing flight…</div>
+        <div id="feedback" role="status"></div>
+        <div id="focus-ring" hidden></div>
+        <aside id="inspector" class="glass" hidden aria-label="Drone inspector">
+            <div class="row">
+                <h2 id="drone-title">Drone 001</h2>
+                <button id="close-inspector" class="round" aria-label="Close inspector"><svg><use href="#close"/></svg></button>
+            </div>
+            <div id="readings"></div>
+            <div class="channel-label">Cell state <span>16 channels</span></div>
+            <div id="channels"></div>
+            <div class="legend"><span>Motion</span><span>Life</span><span>Memory</span></div>
+            <div class="row">
+                <button id="follow" aria-pressed="false"><span>Follow</span></button>
+                <button id="erase" title="Clear all 16 channels of this drone">Erase</button>
+                <button id="isolate" title="Clear its state and disconnect its radio" aria-pressed="false">Isolate</button>
+            </div>
+        </aside>
+        <div class="bottom">
+            <p id="hint"></p>
+            <footer>
+                <div class="playback">
+                    <button id="toggle" class="round glass" title="Pause (Space)" aria-label="Pause"><svg><use href="#pause"/></svg></button>
+                    <button id="restart" class="round glass" title="Regrow from one seed (R)" aria-label="Regrow"><svg><use href="#again"/></svg></button>
+                    <button id="rate" class="round glass" title="Simulation speed" aria-label="Simulation speed">1×</button>
+                    <button id="home" class="round glass" hidden title="Reset camera (C)" aria-label="Reset camera"><svg><use href="#home-view"/></svg></button>
+                </div>
+                <div class="shapes glass" role="group" aria-label="Formation">
+                    <button data-shape="sphere" title="Sphere (1)" aria-pressed="true"><svg><use href="#sphere"/></svg>Sphere</button>
+                    <button data-shape="torus" title="Torus (2)" aria-pressed="false"><svg><use href="#torus"/></svg>Torus</button>
+                    <button data-shape="heart" title="Heart (3)" aria-pressed="false"><svg><use href="#heart"/></svg>Heart</button>
+                    <button data-shape="cube" title="Cube (4)" aria-pressed="false"><svg><use href="#cube"/></svg>Cube</button>
+                </div>
+                <div class="actions">
+                    <button id="inspect" class="glass" title="See a drone's neighbors and memory (I)" aria-pressed="false"><svg><use href="#links"/></svg>Inspect</button>
+                    <button id="blast" title="Disrupt part of the swarm (G)"><svg><use href="#gust"/></svg>Gust</button>
+                </div>
+            </footer>
         </div>
-        <div class="instructions">
-            <p>Interact with this self-organizing system:</p>
-            <p><strong>Click and drag</strong> to create perturbations in the pattern</p>
-            <p><strong>Shift + click</strong> to plant a new seed</p>
-            <hr>
-            <p><em>This interactive demonstration showcases a Neural Cellular Automata model trained using the methodology from the <a href="https://colab.research.google.com/github/google-research/self-organising-systems/blob/master/notebooks/growing_ca.ipynb" target="_blank">Growing Neural Cellular Automata</a> research.</em></p>
-            <p><em>The system demonstrates emergent behavior and self-organization principles, where complex patterns arise from simple rules and local interactions.</em></p>
+    </main>
+
+    <dialog id="guide" class="glass" aria-labelledby="guide-title">
+        <div class="row">
+            <h2 id="guide-title">How the swarm grows</h2>
+            <button class="round" id="close" aria-label="Close"><svg><use href="#close"/></svg></button>
         </div>
-    </div>
-    <script src="js/utils.js"></script>
-    <script src="js/model.js"></script>
-    <script src="js/render.js"></script>
+        <p>One drone starts with a seed. Its neighbors wake up, then their neighbors do. All 192 run the same small neural network. Each knows only its own cell state and the relative positions and states of up to 24 nearby drones.</p>
+        <h3>From pixels to quadcopters</h3>
+        <p>Each drone is a moving cell with 16 numbers. Three request velocity, one controls life and twelve hold memory. Every 96 milliseconds, the cell has a 50% chance to update.</p>
+        <p>It senses changes along three axes within 3.25 meters. The network combines those changes with the cell’s current state, then adds a correction. A cell needs a living neighbor or its own life signal to keep its state.</p>
+        <h3>Try breaking the pattern</h3>
+        <p>Tap the swarm or press <b>Gust</b> to blow drones off course and erase a patch of memory. Drag to orbit and pinch or scroll to zoom. Shift-click a drone to plant another seed.</p>
+        <p>Use <b>Inspect</b> to see the links and memory of one drone. <b>Erase</b> clears its state. <b>Isolate</b> also cuts its radio, so it stays dark until you reconnect it or leave that drone.</p>
+        <h3>Training and flight</h3>
+        <p>Each formation has its own set of weights trained with PyTorch on Google Colab. The target shape appears only in the training loss. The drones have no assigned positions, leader or map of the swarm.</p>
+        <p>Training uses a simplified velocity response. Here, a flight controller tilts each body and drives four simulated motors. The physics runs at 250 Hz with gravity, drag, motor lag, wind, downwash and a short-range collision guard.</p>
+        <div class="guide-links">
+            <a href="cells.js">Cell rule ↗</a>
+            <a href="train/train.py">Training code ↗</a>
+        </div>
+    </dialog>
+    <script type="module" src="main.js"></script>
 </body>
-</html> 
+</html>
