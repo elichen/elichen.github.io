@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#050e18">
+    <meta name="description" content="Turn your screen into a window. Explore interactive 3D scenes with head tracking, a mouse, or touch.">
+    <title>Portals</title>
+    <link rel="icon" href="mark.svg" type="image/svg+xml">
+    <link rel="preload" href="vendor/fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="styles.css">
+    <script type="module" src="main.js"></script>
+</head>
+<body>
+    <main aria-label="Portals, a 3D window">
+        <div id="stage">
+            <canvas id="view" aria-label="3D scene"></canvas>
+            <canvas id="dissolve" aria-hidden="true"></canvas>
+        </div>
+        <div class="shade"></div>
+
+        <header>
+            <div class="brand"><img src="mark.svg" alt="">Portals</div>
+            <div class="tools">
+                <button id="camera" aria-pressed="false" aria-label="Enable camera" title="Enable camera for head tracking (C)">
+                    <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="12.5" height="12" rx="2.5"/><path d="m15 10 5.3-3.2A.8.8 0 0 1 21.5 7.5v9a.8.8 0 0 1-1.2.7L15 14z"/></svg>
+                    <span id="camera-label">Enable camera</span><span class="short" aria-hidden="true">Camera</span>
+                </button>
+                <button id="sound" class="round" aria-label="Turn sound on" title="Turn sound on (M)" aria-pressed="false">
+                    <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4.5v15L7 15H3z"/><path class="off" d="m16.5 10 4.5 4.5m0-4.5-4.5 4.5"/><path class="on" d="M16 9c1.5 1.5 1.5 4.5 0 6m3-9c3.5 3.4 3.5 8.6 0 12"/></svg>
+                </button>
+                <button id="settings" class="round" aria-label="View settings" title="View settings" popovertarget="panel">
+                    <svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+                </button>
+                <button id="fullscreen" class="round" aria-label="Enter fullscreen" title="Enter fullscreen (F)" aria-pressed="false">
+                    <svg viewBox="0 0 24 24"><path class="off" d="M8.5 4H4v4.5M15.5 4H20v4.5M4 15.5V20h4.5M20 15.5V20h-4.5"/><path class="on" d="M4 8.5h4.5V4M20 8.5h-4.5V4M8.5 20v-4.5H4M15.5 20v-4.5H20"/></svg>
+                </button>
+            </div>
+        </header>
+
+        <div id="panel" popover aria-label="View settings">
+            <div class="row">
+                <h2>View settings</h2>
+                <button id="close" aria-label="Close settings" popovertarget="panel" popovertargetaction="hide">
+                    <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </div>
+            <div class="row">
+                <label for="sensitivity">Movement sensitivity</label><output for="sensitivity" id="level">100%</output>
+            </div>
+            <input type="range" id="sensitivity" min="25" max="160" value="100" step="5">
+            <label class="row">Ambient motion<input id="animate" type="checkbox" role="switch" checked></label>
+            <label class="row" id="weather-row"><span id="weather-label">Weather</span><input id="weather" type="checkbox" role="switch" checked></label>
+            <button id="center" title="Recenter view (R)">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M2 12h3m14 0h3M12 2v3m0 14v3"/></svg>
+                Recenter view
+            </button>
+            <p>Lean sideways, forward or back with the camera on. Tracking runs on this device. No video is saved or sent.</p>
+            <div id="stats" hidden>
+                <div>Face detection <span id="detection-rate"></span></div>
+                <div>Rendering <span id="render-rate"></span></div>
+            </div>
+        </div>
+
+        <div id="notice" role="status" hidden></div>
+        <footer>
+            <div class="caption">
+                <div class="index"><span class="rule"></span> SCENE <span id="number"></span> <span id="total" class="total"></span></div>
+                <h1 id="name" aria-live="polite"></h1>
+                <div class="hint">
+                    <svg viewBox="0 0 24 24" id="motion-icon"><path d="M3 12h18m-4-4 4 4-4 4M7 8l-4 4 4 4M12 3v18M8 7l4-4 4 4m-8 10 4 4 4-4"/></svg>
+                    <span id="hint">Move your cursor to look around</span>
+                </div>
+            </div>
+            <div class="picker">
+                <button id="prev" class="round" aria-label="Previous scene" title="Previous scene ([)" hidden>
+                    <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+                </button>
+                <nav id="choices" aria-label="Select a scene"></nav>
+                <button id="next" class="round" aria-label="Next scene" title="Next scene (])" hidden>
+                    <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+                </button>
+            </div>
+        </footer>
+        <noscript>Enable JavaScript to explore Portals.</noscript>
+    </main>
+</body>
+</html>
