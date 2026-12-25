@@ -56,6 +56,44 @@ def open_demo(page, url):
     return failures, active
 
 
+def check_guide(page):
+    guide = page.locator("#guide")
+    expect(guide).to_be_visible()
+    assert "explain=1" in page.url
+    expect(guide.locator("img")).to_have_count(3)
+    for image in guide.locator("img").all():
+        image.evaluate("img => img.decode()")
+        assert image.evaluate("img => img.naturalWidth === Number(img.getAttribute('width'))")
+    slider = page.locator("#separation")
+    output = page.locator("#gradient")
+    expect(output).to_have_text("0.000")
+    slider.press("Home")
+    expect(output).to_have_text("+0.729")
+    slider.press("End")
+    expect(output).to_have_text("−0.289")
+    expect(page.locator("#interpretation")).to_contain_text("out of range")
+    page.click("#experiment summary")
+    expect(page.locator("#calculation")).to_contain_text("+ 0.000")
+    page.click("#balance")
+    expect(output).to_have_text("0.000")
+    assert guide.evaluate("g => g.clientWidth === g.scrollWidth")
+    page.click("#experiment summary")
+    timeline = page.locator("#elapsed")
+    expect(timeline).to_be_enabled(timeout=12000)
+    expect(page.locator("#accuracy")).to_contain_text("192 active")
+    timeline.press("Home")
+    expect(page.locator("#accuracy")).to_contain_text("1 active")
+    timeline.press("End")
+    expect(page.locator("#seconds")).to_have_text("16.0 s")
+    assert "192 active" in page.locator("#accuracy").inner_text()
+    assert float(page.locator("#accuracy").inner_text().split()[-2]) < 1
+    for chart in ("#actual", "#inferred"):
+        assert page.locator(chart).evaluate(
+            "c => c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(x=>x)"
+        )
+    guide.evaluate("e => e.scrollTop = 0")
+
+
 def touch_test(page, url):
     failures, active = open_demo(page, url)
     expect(page.locator("#hint")).to_contain_text("Pinch")
@@ -79,6 +117,15 @@ def touch_test(page, url):
     expect(active).to_have_text("191 / 192 active")
     page.tap("#close-inspector")
     expect(active).to_have_text("192 / 192 active")
+    page.tap("#about")
+    check_guide(page)
+    # The visible right dot doubles as a touch control.
+    page.locator("#experiment").evaluate("e=>e.scrollIntoView({block:'center'})")
+    axis = page.locator("#axis").bounding_box()
+    page.touchscreen.tap(axis["x"] + axis["width"] * 0.72, axis["y"] + axis["height"] / 2)
+    expect(page.locator("#interpretation")).to_contain_text("farther away")
+    page.tap("#close")
+    expect(page.locator("#guide")).not_to_be_visible()
     assert not failures, failures
     print("PASS  mobile tap, pinch zoom, camera reset, isolation and automatic rejoin")
 
@@ -134,11 +181,16 @@ def test(page, url, output):
     page.mouse.wheel(0, 140)
     page.click("#home")
     page.click("#about")
-    expect(page.locator("#guide")).to_be_visible()
+    check_guide(page)
+    capture("guide")
     page.keyboard.press("Escape")
-    for name in ("torus", "heart", "cube", "sphere"):
+    expect(page.locator("#guide")).not_to_be_visible()
+    for name in ("torus", "heart", "cube", "poop", "sphere"):
         b = page.locator("[data-shape=" + name + "]")
-        b.click()
+        if name == "poop":
+            page.keyboard.press("5")
+        else:
+            b.click()
         expect(b).to_have_attribute("aria-pressed", "true")
         expect(active).to_have_text("192 / 192 active")
         page.wait_for_timeout(5800 if output else 900)
@@ -172,9 +224,19 @@ def test(page, url, output):
             page.wait_for_timeout(940)
             capture("inspector-" + str(w))
         page.click("#close-inspector")
+    page.goto(url + "emojimata/?explain=1#poop")
+    check_guide(page)
+    page.click("#grow-smile")
+    expect(page.locator("#guide")).not_to_be_visible()
+    expect(page.locator("[data-shape=poop]")).to_have_attribute("aria-pressed", "true")
+    expect(active).to_have_text("192 / 192 active", timeout=10000)
+    assert page.url == url + "emojimata/#poop"
+    page.click("#blast")
+    expect(active).not_to_have_text("192 / 192 active")
+    expect(active).to_have_text("192 / 192 active")
     assert not failures, failures
     print(
-        "PASS  seed, radio, erase, follow, gust, sound toggle, camera, guide, all shapes and 15 layouts"
+        "PASS  seed, radio, erase, follow, gust, sound, camera, illustrated guide, all shapes and 15 layouts"
     )
 
 

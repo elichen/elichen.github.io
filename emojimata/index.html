@@ -8,6 +8,7 @@
     <title>Growing Swarm</title>
     <link rel="icon" href="mark.svg">
     <link rel="stylesheet" href="swarm.css">
+    <link rel="stylesheet" href="guide.css">
     <script type="importmap">
     { "imports": { "three": "../impact/vendor/three-0.170.0/three.module.min.js" } }
     </script>
@@ -22,7 +23,7 @@
         <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
         <symbol id="shrink" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
         <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5m0-9.5v.35" stroke-width="2.2"/></symbol>
-        <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+        <symbol id="close-icon" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
         <symbol id="gust" viewBox="0 0 24 24"><path d="M2 8h9a2.7 2.7 0 1 0-2.7-2.7M3.5 12H19a3 3 0 1 0-3-3M2 16h11a2.7 2.7 0 1 1-2.7 2.7"/></symbol>
         <symbol id="links" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><circle cx="5" cy="5" r="2.1"/><circle cx="19" cy="5" r="2.1"/><circle cx="5" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1"/><path d="M6.5 6.5 9.7 9.7m4.6 0 3.2-3.2m-11 11 3.2-3.2m4.6 0 3.2 3.2"/></symbol>
         <symbol id="home-view" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m10 6h-4m-6 10v-4M2 12h4"/></symbol>
@@ -32,6 +33,12 @@
         <symbol id="torus" viewBox="0 0 36 36"><g transform="rotate(-26 18 18)"><ellipse cx="18" cy="18" rx="16.8" ry="10.1"/><ellipse cx="18" cy="17.7" rx="7.8" ry="3.5"/><path d="M12 15.4C5 11 1.7 17.5 4 23.5M12 20c-4 2-3.4 6.2.4 7.5M24 15.4c7-4.4 10.3 2.1 8 8.1M24 20c4 2 3.4 6.2-.4 7.5M18 21.2v6.7M18 7.9v6.3"/></g></symbol>
         <symbol id="heart" viewBox="0 0 36 36"><path d="M18 31C16 29 3 20 3 13c0-8 10-11 15-4.2C23 2 33 5 33 13c0 7-13 16-15 18Z"/><path d="M18 8.8V31M18 9C8 1 7 19 18 31M18 9c10-8 11 10 0 22M3 13c2 6 12 5 15 3 3 2 13 3 15-3M8 22c5 3 9 2 10 1 1 1 5 2 10-1"/></symbol>
         <symbol id="cube" viewBox="0 0 36 36"><path d="m18 2.7 13.4 7.6v15.4L18 33.3 4.6 25.7V10.3ZM4.6 10.3 18 18l13.4-7.7M18 33V18M4.6 18 18 25.7 31.4 18M11.3 6.5l13.4 7.6v15.4m-13.4 0V14.1l13.4-7.6"/></symbol>
+        <symbol id="poop" viewBox="0 0 36 36">
+            <path d="M8 31h20c7 0 7.6-8.6 2.2-10.2 1.8-3.4.1-6.7-3.4-7.5C28 9.5 25 7.4 22 7c-2.9-.4-4.6-2.2-5.6-4.2-2.9.2-4.2 3.1-3 5C9 7.7 7.6 11 8.6 13.3 5 14 3.6 17.7 5.7 20.8.1 22.6 1.5 31 8 31Z"/>
+            <path d="M8.6 13.3c3-1 5.2.1 8.3-1.1M26.8 13.3l-3.5-.8M5.7 20.8l2.4-.6m22.1.6-2.5-.6"/>
+            <circle cx="13" cy="18.5" r="2.4"/><circle cx="23" cy="18.5" r="2.4"/>
+            <path d="M12.7 23.8q5.3 6.8 10.6 0Z"/>
+        </symbol>
     </svg>
     <main id="app">
         <canvas id="sky" aria-label="Interactive 3D drone swarm. Drag to orbit, scroll or pinch to zoom, tap a group to disrupt it."></canvas>
@@ -57,7 +64,7 @@
         <aside id="inspector" class="glass" hidden aria-label="Drone inspector">
             <div class="row">
                 <h2 id="drone-title">Drone 001</h2>
-                <button id="close-inspector" class="round" aria-label="Close inspector"><svg><use href="#close"/></svg></button>
+                <button id="close-inspector" class="round" aria-label="Close inspector"><svg><use href="#close-icon"/></svg></button>
             </div>
             <div id="readings"></div>
             <div class="channel-label">Cell state <span>16 channels</span></div>
@@ -83,6 +90,7 @@
                     <button data-shape="torus" title="Torus (2)" aria-pressed="false"><svg><use href="#torus"/></svg>Torus</button>
                     <button data-shape="heart" title="Heart (3)" aria-pressed="false"><svg><use href="#heart"/></svg>Heart</button>
                     <button data-shape="cube" title="Cube (4)" aria-pressed="false"><svg><use href="#cube"/></svg>Cube</button>
+                    <button data-shape="poop" title="Poop emoji (5)" aria-pressed="false"><svg><use href="#poop"/></svg>Poop</button>
                 </div>
                 <div class="actions">
                     <button id="inspect" class="glass" title="See a drone's neighbors and memory (I)" aria-pressed="false"><svg><use href="#links"/></svg>Inspect</button>
@@ -92,25 +100,113 @@
         </div>
     </main>
 
-    <dialog id="guide" class="glass" aria-labelledby="guide-title">
-        <div class="row">
-            <h2 id="guide-title">How the swarm grows</h2>
-            <button class="round" id="close" aria-label="Close"><svg><use href="#close"/></svg></button>
+    <dialog id="guide" aria-labelledby="guide-title">
+        <div class="guide-bar">
+            <span>Growing Swarm</span> How it works
+            <button class="round" id="close" aria-label="Close"><svg><use href="#close-icon"/></svg></button>
         </div>
-        <p>One drone starts with a seed. Its neighbors wake up, then their neighbors do. All 192 run the same small neural network. Each knows only its own cell state and the relative positions and states of up to 24 nearby drones.</p>
-        <h3>From pixels to quadcopters</h3>
-        <p>Each drone is a moving cell with 16 numbers. Three request velocity, one controls life and twelve hold memory. Every 96 milliseconds, the cell has a 50% chance to update.</p>
-        <p>It senses changes along three axes within 3.25 meters. The network combines those changes with the cell’s current state, then adds a correction. A cell needs a living neighbor or its own life signal to keep its state.</p>
-        <h3>Try breaking the pattern</h3>
-        <p>Tap the swarm or press <b>Gust</b> to blow drones off course and erase a patch of memory. Drag to orbit and pinch or scroll to zoom. Shift-click a drone to plant another seed.</p>
-        <p>Use <b>Inspect</b> to see the links and memory of one drone. <b>Erase</b> clears its state. <b>Isolate</b> also cuts its radio, so it stays dark until you reconnect it or leave that drone.</p>
-        <h3>Training and flight</h3>
-        <p>Each formation has its own set of weights trained with PyTorch on Google Colab. The target shape appears only in the training loss. The drones have no assigned positions, leader or map of the swarm.</p>
-        <p>Training uses a simplified velocity response. Here, a flight controller tilts each body and drives four simulated motors. The physics runs at 250 Hz with gravity, drag, motor lag, wind, downwash and a short-range collision guard.</p>
-        <div class="guide-links">
-            <a href="cells.js">Cell rule ↗</a>
-            <a href="train/train.py">Training code ↗</a>
-        </div>
+        <article>
+            <h2 id="guide-title">How does a swarm grow a smile?</h2>
+            <p class="lead">Imagine you’re one of 192 drones. You can see a few neighbors, but you can’t see the face. How do you know when to turn white and become part of the smile?</p>
+
+            <figure>
+                <img src="figures/neighborhood.webp" width="1774" height="887" loading="lazy"
+                    alt="A grid pixel reads the eight surrounding squares. A drone reads nearby drones in a sphere with a radius of 3.25 meters.">
+                <figcaption><b>1</b> The orange cell reads its teal neighbors. In flight, those neighbors change as the drones move.</figcaption>
+            </figure>
+
+            <h3>What can one drone sense?</h3>
+            <p>In Growing Emoji, a pixel could compare the colors on its left and right to find an edge. Here, each drone listens to the <b>nearest 24 neighbors within 3.25 m</b>. They share a compass, so each can tell which way a signal is stronger.</p>
+            <p>Try it with just two neighbors. Both broadcast the same value for <b>life</b>, the signal that marks a cell as active. Closer neighbors have more influence.</p>
+
+            <figure id="experiment">
+                <div class="experiment-heading">
+                    <label for="separation">Drag the right neighbor</label>
+                    <button id="balance"><svg><use href="#again"/></svg>Reset</button>
+                </div>
+                <div id="axis">
+                    <div class="axis-line"></div>
+                    <div class="fixed-dot"><span>1.20 m</span></div>
+                    <div class="observer"><span>You</span></div>
+                    <div class="moving-dot"><span id="distance"></span></div>
+                    <input type="range" id="separation" min="0.6" max="3.6" step="0.05" value="1.2" aria-describedby="reading">
+                </div>
+                <div class="signal">
+                    <span>Left</span>
+                    <div class="track"><div id="strength"></div></div>
+                    <span>Right</span>
+                </div>
+                <div id="reading" aria-live="polite" aria-atomic="true">
+                    <span>Life signal along x</span> <output id="gradient" for="separation"></output>
+                    <p id="interpretation"></p>
+                </div>
+                <details>
+                    <summary>See the calculation</summary>
+                    <p>Each contribution is the signed offset <i>x</i> in meters times the neighbor’s life value (here, 1) times a weight that falls with distance <i>r</i>.</p>
+                    <div class="formula">weight = exp(−r² / 1.45) / (r² + 0.10)</div>
+                    <p>Adding the left and right contributions gives one input to the neural network. At 3.25 m the radio link drops out.</p>
+                    <div id="calculation" class="formula"></div>
+                </details>
+            </figure>
+
+            <h3>From a signal to a decision</h3>
+            <p>That left–right reading is a clue. The network can use it to move toward a gap, keep some distance or change a light. Each drone remembers <b>16 numbers</b> between decisions.</p>
+            <div class="state-strip" aria-hidden="true"></div>
+            <div class="state-key">
+                <span>3 motion</span><span>1 life</span><span>12 memory</span>
+            </div>
+            <p>Three numbers request a velocity, taking the place of red, green and blue in the original emoji. One holds life. The other twelve store what the cell has learned about its surroundings.</p>
+            <p>Repeat the experiment along three axes for all 16 numbers. That gives 48 directional readings. Add the drone’s own 16 numbers and you have the <b>64 inputs</b> to the same small network on every drone.</p>
+            <figure>
+                <img src="figures/update.webp" width="2022" height="778" loading="lazy"
+                    alt="Four groups of 16 inputs feed a hidden layer with 128 ReLU units. Its output gives a signed correction for each of the drone’s 16 state values.">
+                <figcaption><b>2</b> A simplified view of the network. The orange column represents the drone’s own state. The three teal columns represent what it senses along each axis. It adds the corrections on the right to its state.</figcaption>
+            </figure>
+            <details>
+                <summary>Inside one update</summary>
+                <p>Every 96 ms, each drone independently flips a fair coin. On heads, it runs the network. Each hidden unit takes a weighted sum plus a bias and replaces negative results with zero (ReLU). A second layer combines those outputs into 16 corrections. On tails, the drone skips the correction. Everyone reads the previous generation.</p>
+                <p>For a cell to keep its state, its own life or a neighbor’s life must exceed 0.1 both before and after the update. Otherwise all 16 numbers go to zero.</p>
+            </details>
+
+            <h3>How the pattern spreads</h3>
+            <p>Start with one active cell. Its neighbors can wake up on the next update. Only then can their neighbors wake up. Each step carries information a little farther than any one radio can reach.</p>
+            <figure>
+                <img src="figures/spread.webp" width="1983" height="793" loading="lazy"
+                    alt="One orange seed in a cloud of inactive drones wakes a cluster of teal neighbors. Repeated local updates form a hollow sphere.">
+                <figcaption><b>3</b> The seed starts the process. Once growth is underway, any living patch can help an erased neighbor recover.</figcaption>
+            </figure>
+            <p>Try <b>Inspect → Erase</b> in the simulation. A drone loses its memory and its neighbors help it recover. Now try <b>Isolate</b>. The same drone stays dark until you reconnect it with <b>Rejoin</b> or leave it. If every cell goes dark, tap a drone to plant a new seed.</p>
+
+            <h3>Where am I in the swarm?</h3>
+            <p>During emoji training, we reward three memory channels for estimating how far east, north and up a drone is from the swarm’s center. In flight, each drone has to infer that offset from its neighbors.</p>
+            <figure id="positions" hidden>
+                <div class="clouds">
+                    <div>Actual positions<canvas id="actual" width="600" height="600" aria-label="Measured positions relative to the center of the swarm"></canvas></div>
+                    <div>From memory<canvas id="inferred" width="600" height="600" aria-label="Positions estimated by individual active drones"></canvas></div>
+                </div>
+                <div class="timeline">
+                    <label for="elapsed">Flight time</label>
+                    <input id="elapsed" type="range" min="0" max="16" step="0.4" value="16" disabled>
+                    <output id="seconds" for="elapsed"></output>
+                </div>
+                <div id="accuracy" aria-live="polite" aria-atomic="true"></div>
+                <figcaption><b>4</b> Drag time back toward zero in this separate flight. At first, only the seed has a memory. The error measures how far active drones’ estimates are from their actual positions. Orange dots mark white lights.</figcaption>
+            </figure>
+            <h3>So who draws the smile?</h3>
+            <p>During training on Google Colab, we score the whole swarm. For the emoji, we measure how close each drone is to the desired shape <em>and</em> how close each point on the shape is to a drone. The second check catches an empty eye even if every drone sits perfectly on the other one.</p>
+            <p>PyTorch traces those errors back through up to 40 updates to adjust the shared network. We erase patches of memory during training so the network also gets practice repairing the pattern.</p>
+            <p>Each formation gets its own learned rule. In flight, the rule sees no target, map or assigned spot. For the emoji, a fourth memory value controls how white each light becomes. Any drone can become part of the smile.</p>
+            <details>
+                <summary>How the drones fly</summary>
+                <p>Training uses a simplified model of velocity and tilt. The simulator runs a rigid body with four motors every 4 ms. It models gravity, motor lag, drag, wind, downwash and a short-range collision guard. Erasing memory leaves the flight controller running.</p>
+            </details>
+            <p>Drag to orbit and scroll or pinch to zoom. Tap an eye or press <b>Gust</b> to erase a patch and blow the drones off course. Shift-click to add a seed.</p>
+            <button id="grow-smile" hidden><svg><use href="#poop"/></svg>Grow a smile</button>
+            <div class="guide-links">
+                <a href="cells.js">Cell rule ↗</a>
+                <a href="train/train.py">Training code ↗</a>
+            </div>
+        </article>
     </dialog>
     <script type="module" src="main.js"></script>
 </body>

@@ -72,8 +72,10 @@ const propeller = {
 // A luminous diffuser on the belly, plus the lens halo from that light.
 // The body still occludes the LED when viewed from above.
 const glow = {
+    uniforms: { emoji: { value: 0 } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */`
+        uniform float emoji;
         varying vec2 p;
         varying vec3 tint;
         varying float dim;
@@ -82,19 +84,20 @@ const glow = {
             p = uv*2.-1.;
             vec4 center=modelViewMatrix*instanceMatrix*vec4(0.,0.,-.027,1.);
             dim = smoothstep(.35,4.,-center.z);
-            center.xy += p*.64;
+            center.xy += p*mix(.64,.92,emoji);
             center.z += .032;
             gl_Position=projectionMatrix*center;
         }`,
     fragmentShader: /* glsl */`
+        uniform float emoji;
         varying vec2 p;
         varying vec3 tint;
         varying float dim;
         void main() {
             float r=length(p);
             float bloom = .26*exp(-4.6*r) + .76*exp(-17.*r);
-            float inner = exp(-248.*r*r);
-            vec3 light = tint*(bloom+inner) + vec3(.58)*inner*length(tint);
+            float inner = exp(-mix(248.,76.,emoji)*r*r);
+            vec3 light = tint*(bloom+inner) + vec3(mix(.58,.13,emoji))*inner*length(tint);
             gl_FragColor = vec4(light, .32+.68*dim);
         }`
 };
@@ -104,10 +107,12 @@ const palettes = {
     torus: [0x4957ff,0x6e8cff,0xd0c3ff],
     heart: [0xff3966,0xff5069,0xffc2a4],
     cube: [0xed652e,0xffae42,0xfff4bd],
+    poop: [0xff3805,0xff5510,0xff761f],
 };
 
 const dummy = new THREE.Object3D(), rotor = new THREE.Object3D(), matrix = new THREE.Matrix4();
 const tint = new THREE.Color(), sparks = new THREE.Color(1,.39,.075);
+const face = new THREE.Color(1.65,2.03,2.45);
 
 export class Drones {
     constructor(scene, count, sites) {
@@ -128,6 +133,7 @@ export class Drones {
     }
 
     setPalette(name) {
+        this.emoji = name === 'poop';
         this.palette = palettes[name].map(hex => new THREE.Color(hex).convertLinearToSRGB());
     }
 
@@ -137,6 +143,8 @@ export class Drones {
         const dt = Math.max(0,time-this.last);
         this.last = time;
         const { airframes, leds, rotors, flares, palette } = this;
+        const emoji = this.emoji && selected < 0;
+        flares.material.uniforms.emoji.value = emoji ? 1 : 0;
         const depth = camera.matrixWorld.elements;
         for (let i = 0; i < bodies.length; i++) {
             const b = bodies[i], { p, q, thrust } = b;
@@ -151,7 +159,14 @@ export class Drones {
             tint.copy(palette[h>.5 ? 1 : 0]).lerp(palette[h>.5 ? 2 : 1], h>.5 ? 2*h-1 : 2*h);
             // Give the front and back of the shell different exposure.
             const side = depth[8]*(p[0]-center.x)+depth[9]*(p[1]-center.y)+depth[10]*(p[2]-center.z);
-            const gain = selected < 0 ? .42+.68*THREE.MathUtils.smoothstep(side,-3.4,2) : 1;
+            let gain = selected < 0 ? .42+.68*THREE.MathUtils.smoothstep(side,-3.4,2) : 1;
+            if (emoji) {
+                // A local memory channel controls the white lights. No masks
+                // in screen space or assigned positions for facial features.
+                const white = THREE.MathUtils.smoothstep(cells.state[i*C+7],1.32,1.69);
+                tint.lerp(face,white);
+                gain = .06+1.12*THREE.MathUtils.smoothstep(side,-2.4,0);
+            }
             tint.multiplyScalar((.035 + .965*value)*gain).lerp(sparks, b.flash);
             if (selected >= 0) {
                 if (i === selected) tint.setRGB(1,.51,.08).multiplyScalar(.06+.94*value);

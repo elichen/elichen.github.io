@@ -1,10 +1,12 @@
 import { Rule, C } from './cells.js';
 import { Swarm, TICK } from './flight.js';
 import { View } from './view.js';
+import { bindGuide, bindPositions } from './guide.js';
 import { MotorSound } from '../drone-racing/audio.js';
 
 const $ = id => document.getElementById(id);
 const shapes = [...document.querySelectorAll('[data-shape]')];
+const linkedShape = () => shapes.find(b => b.dataset.shape === location.hash.slice(1)) || shapes[0];
 const icon = (id, name) => $(id).querySelector('use').setAttribute('href','#'+name);
 const pressed = (id, enabled) => $(id).setAttribute('aria-pressed',String(enabled));
 const coarse = matchMedia('(pointer: coarse)');
@@ -139,6 +141,7 @@ function changeShape(button) {
     const name = button.dataset.shape;
     if (name === view.shape) { view.home(); follow(false); return; }
     for (const b of shapes) b.setAttribute('aria-pressed',String(b===button));
+    history.replaceState(history.state,'','#'+name);
     needsSeed = false;
     inspect(-1);
     view.choose(name);
@@ -246,14 +249,12 @@ function bind() {
         notify('Cell memory erased');
     };
     $('home').onclick = () => { view.home(); follow(false); };
-    $('about').onclick = () => { guide.showModal(); syncSound(); };
-    $('close').onclick = () => guide.close();
-    guide.addEventListener('click',e => {
-        const rect = guide.getBoundingClientRect();
-        if (e.target===guide && (e.clientX<rect.left || e.clientX>rect.right ||
-            e.clientY<rect.top || e.clientY>rect.bottom)) guide.close();
-    });
-    guide.addEventListener('close',syncSound);
+    $('grow-smile').hidden = false;
+    $('grow-smile').onclick = () => {
+        guide.close();
+        changeShape(document.querySelector('[data-shape="poop"]'));
+        regrow();
+    };
     $('fullscreen').hidden = !document.fullscreenEnabled;
     $('fullscreen').onclick = async () => {
         try {
@@ -268,6 +269,7 @@ function bind() {
         $('fullscreen').title = full?'Exit full screen (F)':'Full screen (F)';
     });
     for (const b of shapes) b.onclick = () => changeShape(b);
+    window.addEventListener('hashchange',() => changeShape(linkedShape()));
     view.bind((id,shift) => {
         if (shift || needsSeed) seedCell(id);
         else if (view.selected >= 0) inspect(id);
@@ -282,7 +284,7 @@ function bind() {
         if (e.code in actions) {
             e.preventDefault();
             if (!e.repeat) $(actions[e.code]).click();
-        } else if (/^[1-4]$/.test(e.key)) shapes[Number(e.key)-1].click();
+        } else if (/^[1-9]$/.test(e.key)) shapes[Number(e.key)-1]?.click();
         else if (e.key==='Escape') inspect(-1);
         else if (e.key==='+' || e.key==='=') view.scale(.91);
         else if (e.key==='-') view.scale(1.1);
@@ -308,8 +310,12 @@ async function init() {
         }),
     ]);
     rules = Object.fromEntries(models);
-    sim = new Swarm(track.plant,rules.sphere,seed);
+    bindPositions(guide, track.plant, rules.poop);
+    const initial = linkedShape();
+    sim = new Swarm(track.plant,rules[initial.dataset.shape],seed);
     view = new View(canvas,sim,track.plant.rotor_sites);
+    view.choose(initial.dataset.shape);
+    for (const b of shapes) b.setAttribute('aria-pressed',String(b===initial));
     bind();
     showHint();
     fitView();
@@ -319,6 +325,8 @@ async function init() {
     requestAnimationFrame(frame);
 }
 
+// Keep the illustrated guide usable even if WebGL is unavailable.
+bindGuide(guide, syncSound);
 init().catch(error => {
     console.error(error);
     $('active').textContent = 'Flight unavailable';

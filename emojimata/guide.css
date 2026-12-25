@@ -1,0 +1,252 @@
+@font-face {
+    font-family: Fraunces;
+    src: url(../kempe/fonts/fraunces-latin.woff2) format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+}
+#guide {
+    --ink: #0c203b;
+    --teal: #007269;
+    --muted: #506379;
+    --hairline: #d6e2e5;
+    --gutter: clamp(22px, 7vw, 85px);
+    color-scheme: light;
+    color: var(--ink);
+    background: white;
+    width: min(810px, 95vw);
+    max-width: none;
+    max-height: min(1040px, 91dvh);
+    padding: 0;
+    border: 0;
+    border-radius: 16px;
+    box-shadow: 0 22px 100px #0006;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #bccacc transparent;
+    scroll-padding-top: 65px;
+    font-weight: 440;
+    font-size: clamp(16px, 2.15vw, 18px);
+    line-height: 1.6;
+    -webkit-text-size-adjust: 100%;
+}
+#guide::backdrop { background: #0208129c; backdrop-filter: blur(7px); }
+#guide :focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+.guide-bar {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    display: flex;
+    align-items: center;
+    padding: 0 15px 0 28px;
+    height: 58px;
+    background: white;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--muted);
+}
+.guide-bar span { color: var(--ink); font-weight: 680; letter-spacing: -.02em; }
+.guide-bar span::after { content: '/'; margin: 0 12px; font-weight: 400; color: #8392a6; }
+#close { margin-left: auto; width: 40px; height: 40px; color: var(--ink); }
+#close:hover, #balance:hover { background: #e7f4f1; }
+#guide article { padding: clamp(26px, 4.1vw, 46px) var(--gutter) 30px; }
+#guide-title {
+    font: 540 clamp(32px, 5.3vw, 43px)/1.13 Fraunces, Georgia, serif;
+    letter-spacing: -.046em;
+    text-wrap: balance;
+}
+#guide h3 {
+    font-size: 1.39em;
+    font-weight: 650;
+    letter-spacing: -.035em;
+    line-height: 1.2;
+    margin: 1.55em 0 .5em;
+}
+#guide p { margin-top: .85em; color: #304052; text-wrap: pretty; }
+#guide .lead { color: #354a60; font-size: 1.09em; line-height: 1.47; }
+#guide b { font-weight: 650; color: var(--ink); }
+#guide figure { margin: 1.6em 0; }
+#guide figure img { display: block; width: 100%; height: auto; }
+#guide figcaption {
+    margin-top: 1.35em;
+    padding-left: 2.15em;
+    color: var(--muted);
+    font-size: .82em;
+    line-height: 1.48;
+    position: relative;
+}
+#guide figcaption b {
+    position: absolute;
+    left: 0;
+    top: .1em;
+    width: 1.62em;
+    line-height: 1.62em;
+    border-radius: 50%;
+    text-align: center;
+    font-size: .85em;
+    font-weight: 620;
+    background: var(--ink);
+    color: white;
+}
+#guide details { margin-top: 1em; font-size: .92em; }
+#guide summary {
+    padding: .54em 0;
+    cursor: pointer;
+    color: var(--teal);
+    font-weight: 610;
+    width: fit-content;
+}
+#guide summary:hover { text-decoration: underline; text-underline-offset: .23em; }
+#guide details p { margin: 0 0 .7em; }
+#guide .formula {
+    padding: .55em 0 1em;
+    font: 400 clamp(11px, 2.5vw, 15px)/1.6 Plex, monospace;
+    text-align: center;
+}
+#guide .state-strip {
+    height: 18px;
+    margin-top: 1.35em;
+    background: repeating-linear-gradient(to left, white 0 3px, transparent 3px 6.25%),
+        linear-gradient(to right, #ef873e 0 18.75%, #19af9e 18.75% 25%, #8baada 25%);
+}
+.state-key { display: flex; justify-content: center; gap: 7%; margin-top: 8px; font-size: .79em; }
+.state-key span { display: flex; align-items: center; gap: 6px; }
+.state-key span::before { content: ''; width: 9px; height: 9px; background: #ef873e; }
+.state-key span:nth-child(2)::before { background: #19af9e; }
+.state-key span:last-child::before { background: #8baada; }
+#grow-smile { margin-top: 22px; background: var(--teal); color: white; font-size: 16px; }
+#grow-smile:hover { background: #005e55; }
+#grow-smile svg { width: 25px; height: 25px; }
+.guide-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    margin-top: 2em;
+    border-top: 1px solid var(--hairline);
+    padding-top: 1.3em;
+    font-size: 15px;
+}
+.guide-links a { color: var(--teal); font-weight: 560; }
+
+/* The range's thumb is the right-hand cell. All three positions use the same scale. */
+#guide #experiment {
+    padding: .85em 0 .25em;
+    border-block: 1px solid var(--hairline);
+}
+.experiment-heading { display: flex; align-items: center; justify-content: space-between; }
+.experiment-heading label { font-weight: 620; letter-spacing: -.01em; }
+#balance { height: 40px; padding: 0 12px; margin-right: -8px; gap: 5px; color: var(--teal); font-size: 14px; }
+#balance svg { width: 15px; height: 15px; stroke-width: 2; }
+#axis {
+    --dot: clamp(20px, 3.5vw, 24px);
+    position: relative;
+    margin: 5px 4px 12px;
+    height: 104px;
+    color: var(--teal);
+    font: 13px/1.3 Plex, monospace;
+    user-select: none;
+}
+.axis-line {
+    position: absolute;
+    left: var(--fixed);
+    right: calc(100% - var(--end));
+    top: calc(50% - 1px);
+    height: 2px;
+    background: #dae5e9;
+}
+#axis::after {
+    content: '';
+    position: absolute;
+    inset: calc(50% - 1px) calc(100% - var(--right)) auto var(--fixed);
+    height: 2px;
+    background: #47b2a7;
+}
+#axis.disconnected::after { right: 70%; }
+.fixed-dot, .moving-dot, .observer {
+    position: absolute;
+    z-index: 1;
+    left: var(--fixed);
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: var(--dot);
+    height: var(--dot);
+    border-radius: 50%;
+    border: 1.5px solid var(--ink);
+    background: #38d6c3;
+}
+#axis span { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+#axis .observer { background: #ff903e; left: 30%; color: var(--ink); }
+#axis .observer span { top: calc(100% + 10px); }
+#axis .moving-dot { left: var(--right); background: var(--teal); box-shadow: 0 0 0 6px #1ac3ac25; }
+#axis .moving-dot::before, #axis .moving-dot::after {
+    content: '';
+    position: absolute;
+    top: 35%;
+    width: 30%;
+    height: 30%;
+    border: solid white;
+    border-width: 0 1.6px 1.6px 0;
+    box-sizing: border-box;
+}
+#axis .moving-dot::before { left: 18%; transform: rotate(135deg); }
+#axis .moving-dot::after { right: 18%; transform: rotate(-45deg); }
+#axis.disconnected .moving-dot { background: #768598; color: #56637b; box-shadow: 0 0 0 6px #67748521; }
+#axis:focus-within .moving-dot { outline: 2px solid var(--teal); outline-offset: 4px; }
+#separation {
+    position: absolute;
+    z-index: 1;
+    top: calc(50% - 24px);
+    left: calc(var(--start) - 22px);
+    width: calc(var(--end) - var(--start) + 44px);
+    height: 48px;
+    appearance: none;
+    -webkit-appearance: none;
+    padding: 0;
+    margin: 0;
+    opacity: 0;
+    cursor: ew-resize;
+    touch-action: pan-y;
+}
+#separation::-webkit-slider-thumb { -webkit-appearance: none; width: 44px; height: 44px; }
+#separation::-moz-range-thumb { width: 44px; height: 44px; border: none; }
+.signal { display: flex; align-items: center; gap: .9em; font-size: .78em; color: var(--muted); }
+.signal span { width: 3em; }
+.signal span:last-child { text-align: right; }
+.track { flex: 1; position: relative; background: #e4edef; height: 8px; border-radius: 4px; }
+.track::after { content: ''; position: absolute; left: 50%; top: -5px; width: 1px; height: 18px; background: var(--ink); }
+#strength { position: absolute; height: 100%; background: #10b4a5; }
+#reading { margin-top: 1em; text-align: center; font-size: .94em; font-weight: 580; }
+#gradient { font: 400 .98em Plex, monospace; color: var(--teal); padding-left: 6px; }
+#guide #interpretation { margin-top: .15em; font-size: .92em; font-weight: 430; }
+#experiment details { margin-top: .5em; }
+@media(max-width: 540px) {
+    #guide {
+        max-height: 100dvh;
+        border-radius: 0;
+        width: 100vw;
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+    .guide-bar { height: calc(51px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 7px 0 var(--gutter); }
+    #axis { font-size: 11px; }
+    .state-key { gap: 5%; }
+    #guide #interpretation { min-height: 3.2em; }
+    #guide figure img { width: calc(100% + 16px); margin-left: -8px; }
+}
+
+/* True and locally inferred positions from a separate flight. */
+.clouds { display: grid; grid-template-columns: 1fr 1fr; gap: 4%; font-weight: 630; text-align: center; }
+.clouds canvas { display: block; width: 100%; height: auto; }
+.timeline {
+    display: flex;
+    align-items: center;
+    gap: .9em;
+    font-size: .9em;
+    font-weight: 560;
+}
+#elapsed { flex: 1; min-width: 0; height: 44px; margin: 0; cursor: ew-resize; accent-color: var(--teal); }
+#guide #elapsed:focus-visible { outline-offset: -5px; }
+#seconds { min-width: 5em; text-align: right; font: .94em Plex, monospace; color: var(--teal); }
+#accuracy { font-size: .86em; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media(max-width: 540px) {
+    .clouds { margin-inline: -9px; gap: 2%; font-size: .9em; }
+}

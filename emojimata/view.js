@@ -9,6 +9,7 @@ const presets = {
     torus: [.12,.855],
     heart: [.02,-.16],
     cube: [.55,.31],
+    poop: [0,-.225],
 };
 const vec = new THREE.Vector3();
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -212,6 +213,7 @@ export class View {
         else {
             vec.copy(center);
             if (this.shape === 'heart') vec.z -= .86;
+            if (this.shape === 'poop') vec.z += .82;
         }
         aim.lerp(vec,k);
         const shift = this.shift ?? this.preferredShift;

@@ -17,7 +17,8 @@ from torch import nn
 
 C, WIDTH, K = 16, 128, 24
 RADIO, SPEED, DT = 3.25, 2.6, 0.096
-SHAPES = ("sphere", "torus", "heart", "cube")
+SURFACES = ("sphere", "torus", "heart", "cube")
+SHAPES = (*SURFACES, "poop")
 
 
 def length(x):
@@ -160,7 +161,7 @@ def starts(a, device):
     """Sample other formations to train midair changes. Never used at inference."""
     # Farthest-point subsampling is just for well-spaced initial conditions.
     banks = []
-    for shape in SHAPES:
+    for shape in SURFACES:
         if shape == a.shape:
             continue
         q = (torch.rand((280000, 3), device=device) - 0.5) * 10
@@ -203,7 +204,70 @@ def fresh(a, device, bank):
     return p, torch.zeros_like(p), state, torch.zeros_like(p[..., :2])
 
 
-def rollout(model, a, p, v, s, acc):
+def emoji_target(device, colored):
+    from emoji_target import sculpture
+
+    samples = torch.tensor(sculpture(), device=device)
+    p, white = samples[None, :, :3].contiguous(), samples[None, :, 3]
+    curl = (p[..., 2] > 3.7).float()
+    # Extra weight keeps the small details from getting lost in the average.
+    if colored:
+        return torch.cat((p, 0.65 * white.unsqueeze(-1)), -1), 1 + 4 * white + 2.5 * curl
+    return p, 1 + 2 * white + 1.5 * curl
+
+
+def emoji_loss(local, state, target, colored):
+    """Bidirectional Chamfer loss. Any drone may fill any part of the emoji."""
+    goal, weight = target
+    if colored:
+        # One of the existing memory channels doubles as an LED signal.
+        local = torch.cat((local, 0.65 * (state[..., 7:8] - 1)), -1)
+    with torch.no_grad():
+        d2 = (
+            local.square().sum(-1, True)
+            + goal.square().sum(-1).unsqueeze(1)
+            - 2 * (local @ goal.transpose(1, 2))
+        )
+        j = d2.argmin(2)
+        k = d2.argmin(1)
+    d = length(local - goal[0, j]).squeeze(-1)
+    nearest = local.gather(1, k[..., None].expand(-1, -1, local.size(-1)))
+    gap = length(nearest - goal).squeeze(-1)
+    # Encourage a distributed estimate of relative position in memory.
+    # No position or target is added to the rule's inputs.
+    estimate = (state[..., 4:7] - 1 - 0.24 * local[..., :3].detach()).square().sum(-1)
+    if colored:
+        error = 0.33 * d.square() + 0.5 * d + (0.36 * gap.square() + 0.38 * gap) * weight
+        return d, error + 0.075 * estimate
+    error = 0.45 * d.square() + 0.28 * d + (0.5 * gap.square() + 0.22 * gap) * weight
+    return d, error + 0.12 * estimate
+
+
+def expression(local, state, goal):
+    """Sharpen the eyes and grin at the end of training."""
+    # Soft occupancy of each facial light and the negative space in each eye.
+    lamp = (12 * (state[..., 7] - 1.5)).sigmoid()
+    face = goal[:, -22:, :3]
+    delta = local.unsqueeze(2) - face.unsqueeze(1)
+    ds = delta[..., 0].square() + 0.35 * delta[..., 1].square() + delta[..., 2].square()
+    near = (-ds / 0.205).exp()
+    count = (near * lamp.unsqueeze(-1)).sum(1)
+    density = ((count - 1.13).square()).mean(-1, True)
+    # Holes and the upward curved grin matter more than exact depth.
+    # Undo the target centering in emoji_target.py for the line equations.
+    x = (local[..., 0] + 0.02630208).abs()
+    z = local[..., 2] - 0.07240439
+    radius = (((x - 1.31) * 0.82 / 0.797).square() + (z - 0.31).square() + 1e-6).sqrt()
+    eye = (radius - 0.82).square()
+    edge = x.clamp(max=1.52)
+    smile = (z + 1.98 - 0.35 * edge.square()).square() / (1 + 0.49 * edge.square()) + (
+        x - edge
+    ).square()
+    contour = (torch.minimum(eye, smile) + 0.001).sqrt().clamp(max=0.9)
+    return 3.7 * lamp * contour + 0.21 * density + 0.00085 * (lamp.sum(-1, True) - 22).square()
+
+
+def rollout(model, a, p, v, s, acc, target):
     total = 0.0
     for tick in range(a.steps):
         s, pre, d2, delta = update(model, p, s)
@@ -223,23 +287,30 @@ def rollout(model, a, p, v, s, acc):
         if a.refine:
             total = total + 0.022 * delta[..., :3].square().mean() / a.steps
         if (a.steps - tick - 1) % 4 == 0:
-            d = distance(p - p.mean(1, keepdim=True), a.shape).squeeze(-1)
-            # Surface energy, pairwise pressure for even coverage, contact
-            # cost and kinetic energy. In particular there is no point matching.
-            err = 0.4 * d.square() + 0.45 * d.abs()
+            local = p - p.mean(1, keepdim=True)
+            pressure = 0.12
+            if target is not None:
+                d, err = emoji_loss(local, s, target, a.refine)
+                if a.expression:
+                    err = err + expression(local, s, target[0])
+                pressure = 0.06 if a.refine else 0.068
+            else:
+                d = distance(local, a.shape).squeeze(-1)
+                err = 0.4 * d.square() + 0.45 * d.abs()
             density = (-d2 / 0.68).exp().sum(-1)
             close = (0.72 - (d2 + 1e-6).sqrt()).relu().square().sum(-1)
             speed = v.square().sum(-1)
             cost = (
                 err
                 + 0.5 * (s[..., 3] - 1).square()
-                + 0.12 * density
+                + pressure * density
                 + 2.0 * close
                 + 0.045 * speed
                 + 0.2 * v.mean(1).square().sum(-1, keepdim=True)
             )
             if a.refine:
-                cost = cost + 0.04 * speed + 0.85 * v.mean(1).square().sum(-1, keepdim=True)
+                motion, drift = (0.085, 1.3) if target is not None else (0.04, 0.85)
+                cost = cost + motion * speed + drift * v.mean(1).square().sum(-1, keepdim=True)
             total = total + cost.mean() * (4.0 / a.steps)
     metrics = torch.stack(
         (total.detach(), d.abs().mean(), alive.mean(), d2.amin(-1).sqrt().mean(), speed.mean().sqrt())
@@ -252,8 +323,11 @@ def perturb(a, bank, p, v, s, acc):
     b = a.batch
     start = fresh(a, p.device, bank)
     rnd = torch.rand((b, 1, 1), device=p.device)
-    fresh_world = rnd < 0.10
-    patch = (rnd >= 0.10) & (rnd < 0.24)
+    restart, damage = (0.068, 0.18) if a.refine and a.shape == "poop" else (0.10, 0.24)
+    if a.expression:
+        restart, damage = 0.042, 0.145
+    fresh_world = rnd < restart
+    patch = (rnd >= restart) & (rnd < damage)
     center = p[torch.arange(b, device=p.device), torch.randint(a.count, (b,), device=p.device)][:, None]
     hit = (length(p - center) < (1.0 + torch.rand_like(rnd) * 2.7)) & patch
     v = v + hit * torch.randn_like(center) * 1.5
@@ -274,6 +348,7 @@ def export(model, a, it, log):
         "neighbors": K,
         "range": RADIO,
         "refine": a.refine,
+        "expression": a.expression,
         "lr": a.lr,
         "speed": SPEED,
         "dt": DT,
@@ -307,11 +382,12 @@ def train(a):
     opt = torch.optim.Adam(model.parameters(), lr=a.lr)
     bank = starts(a, device) if a.refine else None
     pool = fresh(a, device, bank)
+    target = emoji_target(device, a.refine) if a.shape == "poop" else None
     export(model, a, 0, log)
 
     def train_step():
         opt.zero_grad(set_to_none=True)
-        loss, result, metrics = rollout(model, a, *pool)
+        loss, result, metrics = rollout(model, a, *pool, target)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 0.65)
         with torch.no_grad():
@@ -367,9 +443,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--refine", action="store_true", help="Train on midair changes and attitude lag"
     )
+    parser.add_argument(
+        "--expression", action="store_true", help="Finish the emoji with a contour and coverage loss"
+    )
     args = parser.parse_args()
+    if args.expression and (args.shape != "poop" or not args.refine):
+        parser.error("--expression needs --shape poop --refine")
     if args.count <= K or args.steps < 4 or args.steps % 4:
         parser.error("Use more than 24 drones and a positive multiple of four steps")
     if min(args.batch, args.iters, args.print_every) < 1 or args.warm < 0 or args.lr <= 0:
         parser.error("Use positive training settings and a nonnegative warm-up length")
+    if args.shape == "poop" and args.count != 192:
+        parser.error("The emoji training cloud has 192 samples")
     train(args)

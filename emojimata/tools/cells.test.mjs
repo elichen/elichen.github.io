@@ -57,8 +57,8 @@ test('only the closest 24 in range contribute, even when the rest are alive', ()
     assert.equal(cells.degree[0],0);
 });
 
-test('a change of origin and an arbitrary renumbering preserve all cell updates', () => {
-    const rand = randomStream(45), rule = model('heart');
+function checkLocality(name) {
+    const rand = randomStream(45), rule = model(name);
     const n = 53, a = new Cells(n,rule), b = new Cells(n,rule);
     const order = i => (i*7+1)%n;
     const offset = [-36,402,7000];
@@ -74,7 +74,11 @@ test('a change of origin and an arbitrary renumbering preserve all cell updates'
         b.step(moved, () => draws[order(i++)]);
         for (let k=0; k<n; k++) assert.deepEqual(state(b,k),state(a,order(k)));
     }
-});
+}
+
+for (const name of ['sphere','torus','heart','cube','poop']) {
+    test(name + ' preserves all updates under translation and renumbering', () => checkLocality(name));
+}
 
 test('changing formation replaces cell state without moving any body', () => {
     const sim = new Swarm(plant, model('sphere'));

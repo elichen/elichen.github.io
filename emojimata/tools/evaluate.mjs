@@ -1,6 +1,7 @@
 // Flight tests use exactly the browser's model and 4 ms rigid-body physics.
 // These target functions are never imported by the demo.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -8,7 +9,7 @@ import { Rule, C } from '../cells.js';
 import { Swarm, TICK, randomStream } from '../flight.js';
 
 const plant = JSON.parse(readFileSync(new URL('../../drone-racing/model/track.json',import.meta.url))).plant;
-const shapes = ['sphere','torus','heart','cube'];
+const shapes = ['sphere','torus','heart','cube','poop'];
 const folder = process.env.WEIGHTS || fileURLToPath(new URL('../model/',import.meta.url));
 const load = name => new Rule(new Uint8Array(readFileSync(resolve(folder,name+'.bin'))).buffer);
 
@@ -28,6 +29,11 @@ function distance(x,y,z,shape) {
 }
 
 function surface(shape) {
+    if (shape === 'poop') {
+        // Share the exact training cloud, including which samples are white.
+        const generator = fileURLToPath(new URL('../train/emoji_target.py',import.meta.url));
+        return JSON.parse(execFileSync('python3',[generator]));
+    }
     const rand = randomStream(147);
     const samples = [];
     while (samples.length < 1024) {
@@ -39,18 +45,31 @@ function surface(shape) {
 const samples = Object.fromEntries(shapes.map(name => [name, surface(name)]));
 const mean = xs => xs.reduce((sum,x) => sum+x,0)/xs.length;
 
+function nearest([x,y,z], cloud) {
+    let best = Infinity;
+    for (const p of cloud) best = Math.min(best, (x-p[0])**2+(y-p[1])**2+(z-p[2])**2);
+    return Math.sqrt(best);
+}
+
 function measure(sim,shape) {
     const com = [0,1,2].map(a => mean(sim.bodies.map(b=>b.p[a])));
     const pos = sim.bodies.map(b=>b.p.map((p,a)=>p-com[a]));
-    const errors = pos.map(p => Math.abs(distance(...p, shape)));
+    const cloud = samples[shape];
+    const errors = pos.map(p => shape === 'poop' ? nearest(p,cloud) : Math.abs(distance(...p, shape)));
     // Reverse error catches collapse to an isolated patch of the right surface.
-    const gaps = samples[shape].map(([x,y,z]) => {
-        let best = Infinity;
-        for (const p of pos) best = Math.min(best, (x-p[0])**2+(y-p[1])**2+(z-p[2])**2);
-        return Math.sqrt(best);
-    });
+    const gaps = cloud.map(p => nearest(p,pos));
     const {live,rms,altitude} = sim.stats();
-    return {mae:mean(errors), worst:Math.max(...errors), gap:mean(gaps), hole:Math.max(...gaps), live,rms,altitude};
+    const result = {mae:mean(errors), worst:Math.max(...errors), gap:mean(gaps), hole:Math.max(...gaps), live,rms,altitude};
+    if (shape === 'poop') {
+        const face = cloud.filter(p => p[3]);
+        const lit = pos.filter((_,i) => sim.cells.state[i*C+7] > 1.5 && sim.cells.state[i*C+3] > .1);
+        const faceGaps = face.map(p => nearest(p,lit));
+        result.white = lit.length;
+        result.face = lit.length ? mean(faceGaps) : null;
+        result.covered = faceGaps.filter(d => d<.5).length;
+        result.extra = lit.filter(p => nearest(p,face)>.5).length;
+    }
+    return result;
 }
 
 function flight(sim,shape,source,seed) {
@@ -66,7 +85,9 @@ function flight(sim,shape,source,seed) {
     const at6 = measure(sim,shape).mae;
     run(16);
     const initial = measure(sim,shape);
-    const hit = sim.disturb(sim.bodies[17].p,[.6,-.75,.28],2.92,1.2);
+    const eye = args.includes('--face-gust') && shape === 'poop'
+        ? sim.bodies.find((_,i) => sim.cells.state[i*C+7] > 1.5) : null;
+    const hit = sim.disturb((eye || sim.bodies[17]).p,[.6,-.75,.28],2.92,1.2);
     run(19);
     const restored = sim.stats().live;
     run(28);
@@ -81,7 +102,11 @@ function flight(sim,shape,source,seed) {
         assert.equal(restored,sim.bodies.length,'Cells still inactive 3 seconds after the gust');
         assert.equal(after.live,sim.bodies.length,'Some cells stayed inactive');
         for (const result of [initial,after]) {
-            assert.ok(result.mae<.22 && result.gap<.55,'Incomplete formation');
+            if (shape==='poop') {
+                // These are distances to discrete samples, not a continuous surface.
+                assert.ok(result.mae<.42 && result.gap<.42,'Incomplete emoji');
+                assert.ok(result.face!==null && result.face<.35 && result.covered>=17,'Incomplete face');
+            } else assert.ok(result.mae<.22 && result.gap<.55,'Incomplete formation');
         }
     }
 }
