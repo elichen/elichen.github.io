@@ -139,3 +139,12 @@ button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); 
 .loop-node { font: 600 13px var(--sans); fill: rgba(0, 0, 0, 0.82); }
 .loop-sub { font: 11px var(--sans); fill: rgba(0, 0, 0, 0.55); }
 .loop-edge { font: 11px var(--sans); fill: rgba(0, 0, 0, 0.6); }
+
+/* --- Compound-eye figure, printed directly on the bright page */
+.eye-fig { margin: 1.5em 0; }
+.eye-fig .fig-title, .eye-fig .eye-sides, .eye-fig canvas { max-width: 392px; margin-left: auto; margin-right: auto; }
+.eye-fig .fig-title { margin-top: 10px !important; margin-bottom: 2px !important; font: 600 13px var(--sans); color: var(--ink); text-align: center; }
+.eye-fig .fig-title:first-child { margin-top: 0 !important; }
+.eye-sides { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 2px; font: 12px var(--sans); color: var(--ink-3); text-align: center; }
+.eye-fig canvas { display: block; width: 100%; height: auto; }
+.eye-fig figcaption { color: var(--ink-2); }

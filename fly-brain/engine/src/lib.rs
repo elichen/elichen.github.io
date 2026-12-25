@@ -2,6 +2,8 @@
 //! (as WebAssembly, see `wasm.rs`) and the native check tools in src/bin.
 pub mod brain;
 pub mod cord;
+pub mod optics;
+pub mod retina;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

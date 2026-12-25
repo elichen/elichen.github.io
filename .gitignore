@@ -23,6 +23,7 @@ concept-steering/model/
 /fly-brain/model/cord.bin
 /fly-brain/model/cord.json
 /fly-brain/model/neurons.json
+/fly-brain/model/retina.gz
 /fly-brain/model/skeletons.bin
 /fly-brain/policy/fly.bin
 /fly-brain/policy/fly.json

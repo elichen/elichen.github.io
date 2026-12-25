@@ -6,8 +6,9 @@ import { buildKitchen, sugarDrop } from './scene.js';
 import { hand as makeHand } from './hand.js';
 import { isClear, TABLE, START } from './day.js';
 import { WingSound } from './audio.js';
+import { createEyeFigure } from './figures.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/4e1c4f3fc7cd23c7573cad6aaea2384c4cedb5ba/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/d72ed728868d25fd00c349240255464da96f5e9b/fly-brain/';
 
 const css = name => getComputedStyle(document.body).getPropertyValue(name).trim();
 if (new URLSearchParams(location.search).get('palette')) document.body.dataset.palette = new URLSearchParams(location.search).get('palette');
@@ -30,6 +31,7 @@ buildKitchen(flyView.scene);
 const hand = makeHand();
 flyView.scene.add(hand);
 const drops = [];
+const eyeFig = createEyeFigure(document.getElementById('eye-lum'), document.getElementById('eye-mot'));
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -237,6 +239,7 @@ function onSpikes(m) {
     flyView.update(m);
     poseBlur(m);
     poseWorld(m);
+    if (m.eye) eyeFig?.update(m.eye);
     if (sound) {
         where.set(m.fly[0], m.fly[1], m.fly[2]);
         const dist = where.distanceTo(flyView.camera.position);

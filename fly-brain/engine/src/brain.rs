@@ -104,6 +104,12 @@ pub struct Brain {
     pub step_n: i32,
     pub spikes: Vec<u32>,
     pub spike_count: Vec<u32>,
+    /// Neurons owned exclusively by the graded optic-lobe solver (`Retina`); excluded from LIF integration.
+    pub graded_owned: Vec<bool>,
+    /// Active `(brain_neuron_id, per_0.1ms_step_prob)` stochastic release sources set by `Retina`.
+    pub graded_releases: Vec<(u32, f32)>,
+    /// Scratch buffer for graded release spikes emitted on the current 0.1 ms step.
+    graded_hits: Vec<u32>,
     rng: u64,
 }
 
@@ -200,6 +206,9 @@ impl Brain {
             step_n: 0,
             spikes: Vec::new(),
             spike_count: vec![0; n],
+            graded_owned: vec![false; n],
+            graded_releases: Vec::new(),
+            graded_hits: Vec::new(),
             rng: seed.wrapping_mul(0x9E3779B97F4A7C15) | 1,
             p,
         };
@@ -223,6 +232,8 @@ impl Brain {
         }
         self.active.clear();
         self.linked.clear();
+        self.graded_releases.clear();
+        self.graded_hits.clear();
         self.step_n = 0;
         self.spikes.clear();
         self.spike_count.fill(0);
@@ -230,6 +241,7 @@ impl Brain {
 
     /// Shiu's PoissonInput: an excited neuron is kicked at `hz` and has no refractory period.
     pub fn set_rate(&mut self, i: usize, hz: f64) {
+        let hz = if i < self.n && self.graded_owned[i] { 0.0 } else { hz };
         self.catch_up(i, self.step_n - 1);
         self.rate[i] = hz;
         let c = &mut self.cells[i];
@@ -243,6 +255,24 @@ impl Brain {
     /// Shiu's silencing: every synapse out of the neuron has weight 0.
     pub fn set_silenced(&mut self, i: usize, s: bool) {
         self.cells[i].silenced = s;
+    }
+
+    pub fn clear_graded_bridge(&mut self) {
+        self.graded_owned.fill(false);
+        self.graded_releases.clear();
+        self.graded_hits.clear();
+    }
+
+    pub fn set_graded_owned(&mut self, i: usize, owned: bool) {
+        if i < self.n {
+            self.graded_owned[i] = owned;
+            if owned && self.rate[i] > 0.0 {
+                self.rate[i] = 0.0;
+                self.cells[i].excited = false;
+                self.cells[i].rfc = RFC as u8;
+                self.excited_stale = true;
+            }
+        }
     }
 
     /// Each spike raises the neuron's threshold by `step_mv`, decaying with `tau_ms`. 0 = Shiu's model.
@@ -378,6 +408,15 @@ impl Brain {
                 hit.push(i);
             }
         }
+        self.graded_hits.clear();
+        if !self.graded_releases.is_empty() {
+            for idx in 0..self.graded_releases.len() {
+                let (cell_id, prob) = self.graded_releases[idx];
+                if (self.rand() as f32) < prob {
+                    self.graded_hits.push(cell_id);
+                }
+            }
+        }
         self.step_with(&hit);
         &self.spikes
     }
@@ -391,6 +430,9 @@ impl Brain {
         // 1-2. groups + thresholds
         if self.full {
             for i in 0..self.n {
+                if self.graded_owned[i] {
+                    continue;
+                }
                 let rise = self.threshold_rise(i, n);
                 if self.update(i, n) && self.cells[i].v > v_th + rise {
                     self.spikes.push(i as u32);
@@ -399,6 +441,9 @@ impl Brain {
         } else {
             for k in 0..self.excited.len() {
                 let i = self.excited[k] as usize;
+                if self.graded_owned[i] {
+                    continue;
+                }
                 if !self.cells[i].active {
                     self.catch_up(i, n - 1);
                     self.wake(i);
@@ -407,6 +452,12 @@ impl Brain {
             let mut k = 0;
             while k < self.active.len() {
                 let i = self.active[k] as usize;
+                if self.graded_owned[i] {
+                    self.cells[i].active = false;
+                    self.cells[i].since = n + 1;
+                    self.active.swap_remove(k);
+                    continue;
+                }
                 let nr = self.update(i, n);
                 let rise = self.threshold_rise(i, n);
                 let c = self.cells[i];
@@ -423,6 +474,11 @@ impl Brain {
                 }
             }
             self.spikes.sort_unstable();
+        }
+        if !self.graded_hits.is_empty() {
+            self.spikes.extend_from_slice(&self.graded_hits);
+            self.spikes.sort_unstable();
+            self.spikes.dedup();
         }
         if !self.links.is_empty() {
             self.pass_links(n);
@@ -444,6 +500,9 @@ impl Brain {
             }
             for e in self.offsets[s] as usize..self.offsets[s + 1] as usize {
                 let j = self.targets[e] as usize;
+                if self.graded_owned[j] {
+                    continue;
+                }
                 let c = &self.cells[j];
                 if n - c.last >= c.rfc as i32 && c.last != n {
                     self.catch_up(j, n);
@@ -464,6 +523,9 @@ impl Brain {
         self.queue[out].extend_from_slice(&self.spikes);
         for &i in kicks {
             let i = i as usize;
+            if self.graded_owned[i] {
+                continue;
+            }
             self.catch_up(i, n);
             self.cells[i].v += self.p.w_kick;
             if !self.full {

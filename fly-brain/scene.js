@@ -6,16 +6,18 @@ import { THINGS as T } from './things.js';
 const std = (color, roughness = 0.6, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
 const place = (mesh, x, y, z = 0) => { mesh.position.set(x, y, z); mesh.castShadow = mesh.receiveShadow = true; return mesh; };
 const lathe = (pts, mat) => { const g = new THREE.LatheGeometry(pts.map(([r, z]) => new THREE.Vector2(r, z)), 64); g.rotateX(Math.PI / 2); return new THREE.Mesh(g, mat); };
+const prng = (s = 0x5eed1234) => () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 2 ** 32; };
 
 function wood() {
+    const rnd = prng(0x7ab1e001);
     const c = document.createElement('canvas'); c.width = 2048; c.height = 1024;
     const g = c.getContext('2d');
     for (let p = 0; p < 5; p++) {
         const y0 = p * 1024 / 5, h = 1024 / 5, tone = [0, 8, -6, 5, -3][p];
         g.fillStyle = `rgb(${176 + tone},${128 + tone},${84 + tone})`; g.fillRect(0, y0, 2048, h);
         for (let i = 0; i < 90; i++) {
-            const y = y0 + Math.random() * h, a = 0.03 + Math.random() * 0.1;
-            g.strokeStyle = `rgba(${70 + Math.random() * 30},${40 + Math.random() * 20},${20},${a})`; g.lineWidth = 0.6 + Math.random() * 2;
+            const y = y0 + rnd() * h, a = 0.03 + rnd() * 0.1;
+            g.strokeStyle = `rgba(${70 + rnd() * 30},${40 + rnd() * 20},${20},${a})`; g.lineWidth = 0.6 + rnd() * 2;
             g.beginPath(); g.moveTo(0, y);
             for (let x = 0; x <= 2048; x += 128) g.lineTo(x, y + 7 * Math.sin(x / 300 + i + p) + 3 * Math.sin(x / 90 + i));
             g.stroke();
@@ -56,7 +58,8 @@ export function buildKitchen(scene) {
     // a plate with crumbs, a knife, a jam jar
     const plate = lathe([[0.01, 0], ...T.plate.wall, [9.8, 1.2], [6, 0.35], [0.01, 0.35]], std('#f5f2ea', 0.25));
     room.add(place(plate, T.plate.x, T.plate.y));
-    for (let i = 0; i < 40; i++) { const c = new THREE.Mesh(new THREE.DodecahedronGeometry(0.1 + Math.random() * 0.2), std('#b98a4e', 0.9)); const a = Math.random() * 6.28, r = Math.random() * 5; c.position.set(T.plate.x + r * Math.cos(a), T.plate.y + r * Math.sin(a), 0.42); room.add(c); }
+    const crumbRnd = prng(0xc20b5002);
+    for (let i = 0; i < 40; i++) { const c = new THREE.Mesh(new THREE.DodecahedronGeometry(0.1 + crumbRnd() * 0.2), std('#b98a4e', 0.9)); const a = crumbRnd() * 6.28, r = crumbRnd() * 5; c.position.set(T.plate.x + r * Math.cos(a), T.plate.y + r * Math.sin(a), 0.42); room.add(c); }
     const knife = new THREE.Group();
     const K = T.knife;
     const blade = new THREE.Mesh(new THREE.BoxGeometry(...K.blade), std('#cfd3d6', 0.2, { metalness: 0.9 })); blade.position.x = K.blade[0] / 2;

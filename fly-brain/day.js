@@ -3,7 +3,7 @@
 // From the connectome model (BANC, one brain and nerve cord for everything):
 //   walking drive  P9 -> oDN1 sets walk or stand.        stopping   sugar on the mouth cuts oDN1 (Sapkal et al. 2024).
 //   feeding        sugar -> MN9 and other mouth motor neurons -> mouth joints.
-//   seeing         691 directions per eye -> local motion -> T4, T5 and OFF columnar neurons -> BANC's optic lobes -> LPLC2, LC4, LPLC1, LPLC4.
+//   seeing         691 directions per eye across the 3D kitchen -> photoreceptors -> BANC's lamina, medulla and lobula (with compartmentalized CT1) -> T4, T5, LPi -> LPLC2, LC4, LPLC1, LPLC4.
 //   jump           an object growing in an eye -> giant fiber (DNp01) -> the jump muscle's motor neuron -> the escape: one spike, one jump, as in the fly.
 //                  -> DNp04 (front) or DNp11 (back) -> the voluntary kind of takeoff.
 //   dodge          an object growing in one eye -> DNp03 on that side -> saccade away.
@@ -15,14 +15,14 @@
 //   the wish       hunger and boredom rise with time; they turn P9 on. A hungry fly does not know where sugar is: it wanders until a drop is near enough to see,
 //                  or until its mouth touches one. When a drop runs out, it searches round the place in loops, as recorded, by its own count of its steps (search.js).
 //   the way        walk or fly toward the goal: a compass, not the brain. Near: walk. Far: fly.
-//   the early eye  photoreceptors and non-spiking lamina and medulla cells are not in the spiking model; eye.js computes local contrast and four-direction motion
-//                  across 691 facets per eye (5.2 deg apart) and drives BANC's retinotopic T4, T5 and OFF columnar cells, with no object position, size or speed.
+//   the early eye  the scan lacks outer photoreceptors, so equations model lens acceptance (5.8 deg) and photoreceptor adaptation before BANC's L1, L2 and L3; non-spiking lamina, medulla
+//                  and lobula cells (with local compartments of giant CT1) integrate conductances on BANC's connections at 2 ms, with chosen time and conductance constants.
 //   the movement   flybody's walking and flight policies, with the stated handovers in life.js.
 import { Life, TAKEOFF, ESCAPE } from './life.js';
 import { nearThing, BOUNDS, HAND } from './things.js';
 import { Dust } from './dust.js';
 import { Search, SEEN_AT } from './search.js';
-import { Eye, hitBox, SILENCED_NAN } from './eye.js';
+import { Eye, SILENCED_NAN } from './eye.js';
 
 // Brain -> mouth. Each joint has the muscles McKellar et al. 2020 (eLife 9:e54978) found move it, named by their
 // motor neurons (BANC names them; tools/export_neurons.py). A muscle's activation is 1 - exp(-r / R_HALF) of its motor
@@ -167,7 +167,7 @@ export class Day {
         this.hunger = this.hunger ?? 0.4; this.bored = this.bored ?? 0;
         this.goal = this.search = null; this.walking = false; this.eating = null; this.v = 0; this.setP9(0); this.setSugar(false);
         this.saccade = null; this.upsideDown = 0; this.tilted = 0; this.tries = 0;
-        this.object = null; this.placeHand(); this.eye.reset(this.brain, this.lumFn());
+        this.object = null; this.placeHand(); this.eyeStep = 0; this.eye.reset(this.brain, this.eyePose());
     }
 
     // Reset: a new day from the start, as on loading the page.
@@ -188,7 +188,7 @@ export class Day {
         this.slowL.rate = this.slowR.rate = 0;
         for (const i of this.n.life.P9) this.brain.set_rate(i, this.p9 || 0);
         for (const i of this.n.life.sugar) this.brain.set_rate(i, this.sugar ? SUGAR_HZ : 0);
-        this.eye.reset(this.brain, this.lumFn());
+        this.eyeStep = 0; this.eye.reset(this.brain, this.eyePose());
         this.dustHz = { left: -1, right: -1 }; this.itch();
         if (this.feels) { for (const l of this.legSense) l.hz = {}; this.beatSense.hz = -1; this.feel(0); }   // the engine keeps its rates through a reset: nothing is assumed, feel() sets every one again
     }
@@ -262,17 +262,13 @@ export class Day {
         for (let i = 0; i < 4; i++) d.mocap_quat[4 * w.k + i] = q[i];
     }
 
-    lumFn() {
-        const o = this.object;
-        if (!o) return () => 1;
-        const x = this.data.xpos, b = this.head, ox = x[3 * b], oy = x[3 * b + 1], oz = x[3 * b + 2];
-        const h = this.life.heading(), cosH = Math.cos(h), sinH = Math.sin(h), at = o.at, axes = o.axes;
-        return (lx, ly, lz) => hitBox(ox, oy, oz, lx * cosH - ly * sinH, lx * sinH + ly * cosH, lz, at, axes, HAND.half) ? 0.18 : 1;
+    eyePose() {
+        return { xpos: this.data.xpos, xmat: this.data.xmat, head: this.head, object: this.object, foods: this.foods };
     }
 
     see() {
-        if (Math.round(this.t * 1000) % FEEL_EVERY) return;
-        this.eye.step(this.brain, this.lumFn(), !!this.object);
+        if (++this.eyeStep % 2) return;
+        this.eye.step(this.brain, this.eyePose());
     }
 
     somewhere(why, from = null, atLeast = 0) { for (;;) { const x = (2 * this.rnd() - 1) * TABLE.x, y = (2 * this.rnd() - 1) * TABLE.y; if (isClear(x, y) && (!from || Math.hypot(x - from[0], y - from[1]) >= atLeast)) return { x, y, why }; } }

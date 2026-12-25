@@ -2,15 +2,16 @@
 // In: {type: 'wave', side} | {type: 'food', x, y} | {type: 'dust'} | {type: 'reset'} | {type: 'pause', on} | {type: 'slow', on}
 import loadMujoco from 'https://cdn.jsdelivr.net/npm/@mujoco/mujoco@3.14.0/mujoco.js';
 import { Day } from './day.js';
+import { loadRetina } from './eye.js';
 import { WasmPolicy } from './walker.js';
 import { loadCord, CordWalker } from './cord.js';
 import { Flyer } from './flyer.js';
 import { addThings } from './things.js';
 
-const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/4e1c4f3fc7cd23c7573cad6aaea2384c4cedb5ba/fly-brain/';
+const MODEL_FILES = 'https://huggingface.co/elichen77/personal-site-models/resolve/d72ed728868d25fd00c349240255464da96f5e9b/fly-brain/';
 
-const BUDGET = 25, STEP = 1e-4, SLOW = 0.02, BLUR = 12, BLUR_EVERY = 2;
-let timeScale = 1, wings = [], ring = null, ringAt = 0, ctrlCount = 0;
+const BUDGET = 25, STEP = 1e-4, SLOW = 0.02, BLUR = 12, BLUR_EVERY = 2, EYE_EVERY_MS = 66, MOTION_FULL = 1.1;
+let timeScale = 1, wings = [], ring = null, ringAt = 0, ctrlCount = 0, eyeAt = -1e9;
 let cordCells = null, inCord = null, usual = null;   // the nerve cord's cells (their numbers in the whole model), and each one's average activity over the last half second
 let w = null, day = null, paused = false, dirty = false, clockStart = 0, simStart = 0, samples = [], spikeTotal = 0, spikeRate = 0;
 
@@ -21,15 +22,18 @@ async function load() {
     const xml = await get('body/fly.xml').then(r => r.text());
     const files = {};
     await Promise.all(names.map(async n => { files[n] = new Uint8Array(await get(`body/meshes/${n}`).then(r => r.arrayBuffer())); }));
-    const [bin, res, neurons, wm, fm, cb, cj, fp, mujoco] = await Promise.all([
-        get('engine.wasm').then(r => r.arrayBuffer()), get(MODEL_FILES + 'model/banc.gz'), get(MODEL_FILES + 'model/neurons.json').then(r => r.json()),
+    const [bin, res, retRes, neurons, wm, fm, cb, cj, fp, mujoco] = await Promise.all([
+        get('engine.wasm').then(r => r.arrayBuffer()), get(MODEL_FILES + 'model/banc.gz'), get(MODEL_FILES + 'model/retina.gz'), get(MODEL_FILES + 'model/neurons.json').then(r => r.json()),
         get(MODEL_FILES + 'policy/walk.json').then(r => r.json()), get(MODEL_FILES + 'policy/fly.json').then(r => r.json()),
         get(MODEL_FILES + 'model/cord.bin').then(r => r.arrayBuffer()), get(MODEL_FILES + 'model/cord.json').then(r => r.json()), get(MODEL_FILES + 'policy/fly.bin').then(r => r.arrayBuffer()), loadMujoco(),
     ]);
     const total = Number(res.headers.get('content-length')) || 28729403;
     let loaded = 0;
     const counted = res.body.pipeThrough(new TransformStream({ transform(c, ctl) { loaded += c.length; postMessage({ type: 'progress', loaded, total }); ctl.enqueue(c); } }));
-    const bytes = new Uint8Array(await new Response(counted.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    const [bytes, retBytes] = await Promise.all([
+        new Response(counted.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer().then(b => new Uint8Array(b)),
+        new Response(retRes.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer().then(b => new Uint8Array(b)),
+    ]);
     postMessage({ type: 'building' });
     const module = await WebAssembly.compile(bin);
     const fresh = () => new WebAssembly.Instance(module).exports;
@@ -37,6 +41,7 @@ async function load() {
     const p = w.alloc(bytes.length);
     new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes);
     const n = w.init(p, bytes.length, (Math.random() * 2 ** 32) >>> 0);
+    loadRetina(w, retBytes);
     const vfs = new mujoco.MjVFS();
     for (const [name, b] of Object.entries(files)) vfs.addBuffer(name, b);
     const m = mujoco.MjModel.from_xml_string(addThings(xml), vfs), d = new mujoco.MjData(m);
@@ -85,7 +90,7 @@ function describe(mujoco, m) {
 }
 
 const now = () => day.t;
-function restart() { clockStart = performance.now(); simStart = now(); }
+function restart() { clockStart = performance.now(); simStart = now(); eyeAt = -1e9; }
 
 // behind real time, go on at once: a timer here would give away about a quarter of the CPU. A message, not a timer, so that clicks still get through.
 const soon = new MessageChannel();
@@ -130,11 +135,23 @@ function tick() {
         spikes = spikes.slice(0, o);
         const d = day.data, xpos = Float64Array.from(d.geom_xpos), xmat = Float64Array.from(d.geom_xmat), blur = ring.slice(), L = day.life;
         const flapping = L.mode === 'launch' || L.mode === 'fly' || L.mode === 'descend';
-        postMessage({ type: 'spikes', spikes, cord, t: now(), speed, spikeRate, xpos, xmat, fly: day.F.position(),
+        const transfer = [spikes.buffer, xpos.buffer, xmat.buffer, blur.buffer];
+        let eye = null;
+        if (real - eyeAt >= EYE_EVERY_MS) {
+            eyeAt = real;
+            const lumF = new Float32Array(w.memory.buffer, w.retina_lum(), 1382);
+            const motF = new Float32Array(w.memory.buffer, w.retina_motion(), 1382 * 4);
+            const lum = new Uint8Array(1382), motion = new Uint8Array(1382 * 4);
+            for (let i = 0; i < 1382; i++) lum[i] = Math.round(255 * Math.min(1, Math.max(0, lumF[i])));
+            for (let i = 0; i < 1382 * 4; i++) motion[i] = Math.round(255 * Math.min(1, Math.max(0, motF[i] / MOTION_FULL)));
+            eye = { lum, motion };
+            transfer.push(lum.buffer, motion.buffer);
+        }
+        postMessage({ type: 'spikes', spikes, cord, eye, t: now(), speed, spikeRate, xpos, xmat, fly: day.F.position(),
             mode: L.mode, perched: L.mode === 'walk' && L.floor > 0, hunger: day.hunger, bored: day.bored, goal: day.goal && { x: day.goal.x, y: day.goal.y, why: day.goal.why }, eating: !!day.eating, cleaning: !!day.grooming, heading: L.heading(), dust: Uint8Array.from(day.dust.born, b => b >= 0),
             foods: day.foods.map(f => [f.x, f.y, f.r, f.amount]), hand: day.object && { at: day.object.at, axes: day.object.axes },
             rates: { oDN1: day.oDN1.rate, GF: day.GF.rate, slow: Math.max(day.slowL.rate, day.slowR.rate), MN9: day.mouth.MN9.rate, dnL: day.dnL.rate, dnR: day.dnR.rate, groom: day.groom.reduce((s, g) => s + g.rate, 0) / (day.groom.length || 1) },
-            counts: { putBacks: day.putBacks || 0, getUps: day.getUps || 0, jumps: day.jumps || 0, grooms: day.grooms || 0 }, blur: timeScale === 1 && flapping ? blur : null, slow: timeScale < 1, flapping, wingHz: day.F.freq }, [spikes.buffer, xpos.buffer, xmat.buffer, blur.buffer]);
+            counts: { putBacks: day.putBacks || 0, getUps: day.getUps || 0, jumps: day.jumps || 0, grooms: day.grooms || 0 }, blur: timeScale === 1 && flapping ? blur : null, slow: timeScale < 1, flapping, wingHz: day.F.freq }, transfer);
     }
     if (behind) soon.port2.postMessage(0); else setTimeout(tick, 8);
 }
