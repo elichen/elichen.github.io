@@ -12,13 +12,13 @@ The camera is optional. Move a mouse or drag on a touchscreen to look around. Us
 | [ and ] | Previous and next scene |
 | Arrow keys, + and − | Move sideways, vertically or in depth with the camera off |
 
-The app loads the tracking model from this site only after camera access is granted. It processes one viewer locally, sends no frames to a server and saves no video. Switching tabs or turning off tracking releases the camera and terminates the worker. Sound starts muted. View settings control movement sensitivity, ambient animation and the scene's weather.
+The app loads the tracking model from this site only after camera access is granted. It processes one viewer locally, sends no frames to a server and saves no video. Switching tabs or turning off tracking releases the camera and terminates the worker. Sound starts muted. View settings control ambient animation and the scene's weather.
 
 ## Getting a convincing view
 
 In the redwoods, watch the small yellow slug on the left post as you lean sideways. Look past the post to see the ferns it hides, then lean toward the screen and watch the gap between the trunks. The renderer draws a new view of the geometry from your estimated eye midpoint. Both eyes see that same image on a normal display.
 
-The default framing works without measurements. To match the angle of the real screen, enter fullscreen and open **View settings → Match my screen**. Keep sensitivity at 100%. Enter the visible picture width, your eye-to-screen distance and, if known, pupil spacing in centimeters. The suggested spacing is 6.3 cm. Look straight at the center of the picture at that distance and choose **Recenter view**. Remeasure the width if you resize the window. Measurements apply to this page session. The webcam estimates movement, so the match is approximate. Extreme movements are limited to keep the viewer inside the modeled space and above ground.
+Portals automatically estimates your visible viewport's physical size in centimeters and measures your 3D eye position from your face, coupling head movement 1:1 to the screen without manual calibration. Controls fade away automatically once tracking locks on. Press **R** to recenter from your current posture, or **F** for fullscreen.
 
 ### Why it works
 
@@ -80,7 +80,7 @@ export default function observatory() {
 }
 ```
 
-- The camera looks along negative Z from `(0, elevation, 0)` with Y up. The fixed window is at Z = −4.5. Objects closer than the window appear to come forward. Leave room at the edges for off-center views.
+- The camera looks along negative Z through a fixed portal plane at `Z = −2.2` (`windowZ`), with the near clipping plane locked onto the glass so nothing touching the bezel pops in front of it. Leave room at the edges for off-center views.
 - The optional `elevation`, `horizon` and `bloom` values default to 1.6, 0.55 and 0.45. Horizon is the fraction of window height above the straight-ahead ray.
 - The renderer calls `update({ time, weather, shape, pixels, camera })` before drawing. Time is in seconds and pauses with ambient motion. Shape includes width, height and a `narrow` factor from 0 to 1 for portrait compositions. Pixels is the render height. The shared renderer owns projection, lighting effects and the render loop.
 - Scenes with near obstacles can supply `eyeFloor(x)` to set a minimum calibrated eye height. For static lighting, `prepare(screen)` runs before the update and can bake a shadow map. After drawing the scene, `scatter({ screen, main, camera, quad, flat })` can return a texture of additive light. See [the grove lighting](scenes/redwoods/lighting.js) for an example that reuses a shadow map until the WebGL context is restored.

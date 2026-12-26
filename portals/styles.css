@@ -127,8 +127,6 @@ button[aria-pressed="false"] .on, button[aria-pressed="true"] .off { display: no
 .row { justify-content: space-between; min-height: 41px }
 #panel h2 { font-size: 19px; letter-spacing: -.04em }
 #close { width: 36px; height: 36px; margin-right: -10px; border-radius: 50% }
-#level { font-family: Plex, monospace; font-size: 13px; color: var(--accent) }
-#sensitivity { width: 100%; margin: 0 0 10px; accent-color: var(--accent); cursor: pointer }
 input[type=checkbox] {
     appearance: none;
     width: 37px;
@@ -143,20 +141,6 @@ input:checked[type=checkbox] { background: var(--accent) }
 input:checked[type=checkbox]::before { transform: translateX(16px); background: #051323 }
 #center { margin: 14px 0; width: 100%; height: 42px; background: #ffffff0b }
 #panel p { font-size: 13px; line-height: 1.55; color: #d1dae8 }
-#measurements { padding: 7px 0 }
-#measurements p { margin-bottom: 9px }
-#measurements span { color: #c6d3dd; font-size: 13px }
-#measurements input {
-    border: var(--border);
-    border-radius: 8px;
-    background: #ffffff0b;
-    color: var(--accent);
-    font: 500 14px Plex, monospace;
-    width: 72px;
-    padding: 5px 8px;
-    margin-right: 3px;
-}
-#measurements input:invalid { border-color: #ff9982 }
 #stats { margin-top: 15px; border-top: var(--border); padding-top: 11px; font-size: 13px; line-height: 1.8 }
 #stats div { display: flex; justify-content: space-between; align-items: center }
 #stats span { font: 500 12px Plex, monospace; color: var(--accent) }
@@ -249,9 +233,6 @@ nav button[aria-busy=true]::before {
     animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg) } }
-@media (pointer: coarse) {
-    #measurements input { font-size: 16px }
-}
 @media (hover:hover) {
     .round:hover, #close:hover, #center:hover, #camera[aria-pressed=true]:hover { background-color: #ffffff30; border-color: #ffffff91 }
     #camera[aria-pressed=false]:hover { background-color: #dafaff }

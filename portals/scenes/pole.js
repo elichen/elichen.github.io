@@ -37,7 +37,7 @@ export default async function pole() {
     const garden = group(world);
     const lights = [];
     const chimneys = [];
-    const snowLight = snowField(world);
+    const { paint: snowLight, fog: snowFog } = snowField(world);
     const branches = [], forest = [];
     const cores = group(scenery);
     const snowing = precipitation(world, true);
@@ -113,8 +113,12 @@ export default async function pole() {
     batch(post);
     const sparkle = stringLights(world, lights);
     return {
-        world, bloom: .43, elevation: 1.63, horizon: .625,
-        update({ time, weather, shape: { narrow, height }, pixels }) {
+        world, bloom: .43, elevation: 2.2, horizon: .72, scale: 1.85,
+        update({ time, weather, shape: { narrow, height }, pixels, camera }) {
+            const zOff = Math.max(0, camera.position.z);
+            world.fog.near = 10.8 + zOff;
+            world.fog.far = 45 + zOff;
+            snowFog.value = zOff;
             sky.size.value = 1.11 + narrow * .265;
             sky.middle.value = .309 + narrow * .118;
             frosty.position.x = -3.01 + 1.47 * narrow;
@@ -170,8 +174,9 @@ function snowField(world) {
         }
         ctx.restore();
     }
+    const fog = { value: 0 };
     mesh(world, geo, new T.ShaderMaterial({
-        uniforms: { light: { value: map }, grains: { value: noiseMap() } },
+        uniforms: { light: { value: map }, grains: { value: noiseMap() }, fog },
         vertexShader: `
             varying vec3 p, n;
             varying vec2 v;
@@ -185,9 +190,10 @@ function snowField(world) {
             varying vec3 p, n;
             varying vec2 v;
             uniform sampler2D light, grains;
+            uniform float fog;
             void main() {
                 vec3 base = texture2D(light, v).rgb;
-                float d = length(cameraPosition - p);
+                float d = max(0., length(cameraPosition - p) - fog);
                 vec3 grit = texture2D(grains, p.xz * .28).rgb;
                 float drift = texture2D(grains, p.xz / 90.).r;
                 vec3 moon = normalize(vec3(-.32, .98, -.89));
@@ -198,17 +204,20 @@ function snowField(world) {
                 gl_FragColor = vec4(mix(c, vec3(.14, .26, .57), smoothstep(14., 43., d)), 1.);
             }`,
     }));
-    return (x, z, rx, rz, color) => {
-        ctx.save();
-        ctx.translate(x, z);
-        ctx.scale(rx, rz);
-        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-        g.addColorStop(0, color);
-        g.addColorStop(.5, color + '79');
-        g.addColorStop(1, color + '00');
-        ctx.fillStyle = g;
-        ctx.fillRect(-1, -1, 2, 2);
-        ctx.restore();
+    return {
+        fog,
+        paint(x, z, rx, rz, color) {
+            ctx.save();
+            ctx.translate(x, z);
+            ctx.scale(rx, rz);
+            const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+            g.addColorStop(0, color);
+            g.addColorStop(.5, color + '79');
+            g.addColorStop(1, color + '00');
+            ctx.fillStyle = g;
+            ctx.fillRect(-1, -1, 2, 2);
+            ctx.restore();
+        },
     };
 }
 

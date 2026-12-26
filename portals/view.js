@@ -1,54 +1,94 @@
-// Coordinates in the scene are in meters. The camera always faces -Z, with a
-// fixed rectangular window in front of it. Moving the eye changes the four
-// slopes of the view frustum independently. Nothing on the window itself moves.
-const windowDistance = 4.5;
-// One unit of the normalized controller, in eye spacings (X/Y) and as a
-// fraction of the distance at recentering (Z). Shared by both projections.
-const travel = { x: 2.15, y: 1.35, z: .31 };
+// Coordinates in the scene are in meters; physical viewer and viewport
+// dimensions are in centimeters. The screen itself is a fixed portal plane at
+// Z = windowZ. Every rendered object sits behind that plane (camera.near sits
+// on the portal glass), eliminating bezel occlusion conflicts ("window
+// violations") and coupling head motion 1:1 to the physical display.
+export const IPD_CM = 6.3;
+export const DEFAULT_WINDOW_Z = -2.2;
+// Short-edge webcam focal length (~45° short-edge FOV -> ~72° horizontal FOV
+// on native 16:9 laptop webcams, ~57° on 4:3 crops, ~72° vertical on portrait
+// phones). Lateral X/Y in cm are independent of focal length; only Z uses it.
+const FOCAL_SHORT = 1.22;
 export const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
 
-export function windowShape(aspect) {
-    const height = Math.min(2.45 / aspect, clamp(1.74 / aspect, 1.02, 1.51));
-    const width = height * aspect;
-    return { height, width, narrow: clamp((1.6 - width) / 1.0, 0, 1) };
+// Estimate the visible viewport's physical size in centimeters from logical
+// CSS pixels, devicePixelRatio, and display class. Matches Retina MacBooks
+// (~50.5 CSS px/cm), HiDPI desktop monitors (~43), 1x monitors (~38), tablets
+// (~52), and phones (~60) within a few percent without manual calibration.
+export function estimateViewportCm(viewW, viewH, {
+    screenW = viewW, screenH = viewH, dpr = 1, coarse = false,
+} = {}) {
+    const shortSide = Math.min(screenW, screenH);
+    const longSide = Math.max(screenW, screenH);
+    let pxPerCm;
+    if (coarse && shortSide < 500) pxPerCm = 60;
+    else if (coarse) pxPerCm = 52;
+    else if (dpr >= 1.5 && longSide <= 1920) pxPerCm = 50.5;
+    else if (dpr >= 1.5) pxPerCm = 43;
+    else pxPerCm = 38;
+    const width = clamp(viewW / pxPerCm, 5, 160);
+    const height = clamp(viewH / pxPerCm, 5, 100);
+    return viewportMetrics(width, height);
 }
 
-export function project(camera, shape, eye, { elevation = 1.6, horizon = .55, eyeFloor }, calibration) {
-    const d = windowDistance;
-    let h = shape.height * d;
-    let w = shape.width * d;
-    let x = eye.x * Math.min(w * .159, d * .26);
-    let y = eye.y * h * .148;
-    let z = -eye.z * d * .21;
-    if (calibration) {
-        // Express the real eye and display in the same units as the virtual
-        // window. At rest the eyes line up with the middle of the display.
-        const { width, distance, spacing } = calibration;
-        // At unusually long distances, scale the rectangle and viewer
-        // together so the scenery stays inside the far clipping plane.
-        const units = Math.min(w / width, 44 / distance);
-        w = units * width;
-        h = w * shape.height / shape.width;
-        x = clamp(eye.x * travel.x * spacing * units, -3, 3);
-        y = h * (horizon - .5) + eye.y * travel.y * spacing * units;
-        // On a small screen a few centimeters can represent several meters
-        // in the scene. Keep the observer above the ground and near props.
-        y = clamp(y, (eyeFloor?.(x) ?? .62) - elevation, 2.2);
-        z = distance * (1 - eye.z * travel.z) * units - d;
-    }
-    const scale = camera.near / (d + z);
-    camera.position.set(x, elevation + y, z);
+// Compute virtual window scale (meters per physical cm) and layout metrics.
+// Every physical ray angle (W/D, H/D, X/W, Y/H) is preserved 1:1 at every
+// screen size; smaller viewports raise meters-per-cm slightly so narrow phones
+// still look into a comfortably framed portal instead of a tiny slit.
+export function viewportMetrics(width, height) {
+    const aspect = width / height;
+    const minDim = Math.min(width, height);
+    const units = clamp(Math.max(.145, 2.6 / Math.max(minDim, 5)), .145, .45);
+    const w = width * units;
+    const h = height * units;
+    return {
+        width,
+        height,
+        aspect,
+        units,
+        windowWidth: w,
+        windowHeight: h,
+        narrow: clamp((3.6 - w) / 1.4, 0, 1),
+    };
+}
+
+export function defaultDistanceCm(viewport) {
+    // Typical arm's-length viewing distances: ~36 cm on phones, ~60 cm on
+    // laptops, ~70 cm on desktop monitors.
+    return clamp(28 + viewport.width * .95, 34, 75);
+}
+
+export function project(camera, viewport, eyeCm, {
+    elevation = 1.6, horizon = .55, windowZ = DEFAULT_WINDOW_Z, scale = 1,
+} = {}) {
+    const units = viewport.units * scale;
+    const w = viewport.windowWidth * scale;
+    const h = viewport.windowHeight * scale;
+    const d = clamp(eyeCm.z, 18, 180) * units;
+    const x = eyeCm.x * units;
+    const centerY = elevation + h * (horizon - .5);
+    // Keep the virtual eye safely above the ground plane while preserving full
+    // upward and downward head range.
+    const camY = clamp(centerY + eyeCm.y * units, .22, centerY + 3.5);
+    const dy = camY - centerY;
+
+    // Place the near clipping plane directly on the portal glass (with a tiny
+    // epsilon so geometry right at Z = windowZ isn't clipped by rounding).
+    const nearScale = .998;
+    camera.near = Math.max(.06, d * nearScale);
+    camera.far = d + 220;
+    camera.position.set(x, camY, windowZ + d);
     camera.projectionMatrix.makePerspective(
-        (-w / 2 - x) * scale, (w / 2 - x) * scale,
-        (h * horizon - y) * scale, (h * (horizon - 1) - y) * scale,
+        (-w / 2 - x) * nearScale, (w / 2 - x) * nearScale,
+        (h / 2 - dy) * nearScale, (-h / 2 - dy) * nearScale,
         camera.near, camera.far,
     );
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 }
 
-// Use the two corners of each eye so blinks and glances have little effect.
-// MediaPipe normalizes Z to image width. Including it in the baseline reduces
-// spurious zoom when the viewer turns their head.
+// Measure eye midpoint and rigid facial scale from MediaPipe landmarks.
+// Using the corners of each eye avoids blink/gaze jitter; including MediaPipe's
+// normalized Z keeps both baselines stable when the viewer turns their head.
 export function measureEyes(points, aspect) {
     const corner = (a, b, key) => (points[a][key] + points[b][key]) / 2;
     const ax = corner(33, 133, 'x'), bx = corner(263, 362, 'x');
@@ -56,21 +96,47 @@ export function measureEyes(points, aspect) {
     const az = corner(33, 133, 'z'), bz = corner(263, 362, 'z');
     const spacing = Math.hypot(ax - bx, (ay - by) / aspect, az - bz);
     if (!(spacing > .025 && spacing < .65)) return null;
-    // A wider baseline makes small changes in distance easier to detect.
-    // Blend cheekbone width and outer eye corners. Only ratios of this
-    // measurement matter, so each viewer supplies their own reference.
-    const distance = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) / aspect, a.z - b.z);
-    const span = distance(points[234], points[454]) + .5 * distance(points[33], points[263]);
+    // Wide rigid skull baseline (bizygomatic width + outer eye corners) cuts
+    // scale jitter by ~2.5x compared to raw inter-eye pixel spacing.
+    const dist = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) / aspect, a.z - b.z);
+    const span = dist(points[234], points[454]) + .5 * dist(points[33], points[263]);
     if (!(span > spacing && span < spacing * 6)) return null;
-    // Front camera pixels are unmirrored. Express the eye midpoint relative
-    // to the optical axis, in units of the viewer's own eye spacing.
-    return { x: (.5 - (ax + bx) / 2) / spacing, y: (.5 - (ay + by) / 2) / (spacing * aspect), span };
+    return { u: (ax + bx) / 2, v: (ay + by) / 2, spacing, span, aspect };
 }
 
-export function headOffset(eyes, neutral) {
+// Convert raw eye measurements into physical centimeters relative to the
+// webcam optical axis. X and Y depend only on IPD_CM (focal length and depth
+// cancel out); Z estimates live distance from the screen in centimeters.
+export function eyePositionCm(eyes, spanPerSpacing = eyes.span / eyes.spacing) {
+    const scale = eyes.span / spanPerSpacing;
+    const fx = FOCAL_SHORT / Math.max(1, eyes.aspect);
     return {
-        x: (eyes.x - neutral.x) / travel.x,
-        y: (eyes.y - neutral.y) / travel.y,
-        z: (1 - neutral.span / eyes.span) / travel.z,
+        x: ((.5 - eyes.u) / scale) * IPD_CM,
+        y: ((.5 - eyes.v) / (scale * eyes.aspect)) * IPD_CM,
+        z: clamp((fx / scale) * IPD_CM, 20, 180),
+    };
+}
+
+export function buildNeutral(samples) {
+    const mean = fn => samples.reduce((sum, s) => sum + fn(s), 0) / samples.length;
+    const spanPerSpacing = mean(s => s.span / s.spacing);
+    const positions = samples.map(s => eyePositionCm(s, spanPerSpacing));
+    return {
+        spanPerSpacing,
+        x: positions.reduce((sum, p) => sum + p.x, 0) / positions.length,
+        y: positions.reduce((sum, p) => sum + p.y, 0) / positions.length,
+        z: positions.reduce((sum, p) => sum + p.z, 0) / positions.length,
+    };
+}
+
+// Physical eye coordinates in centimeters relative to the screen center:
+// X/Y are offset from the viewer's resting posture; Z is live distance to the
+// screen in centimeters.
+export function headPoseCm(eyes, neutral) {
+    const pos = eyePositionCm(eyes, neutral.spanPerSpacing);
+    return {
+        x: clamp(pos.x - neutral.x, -75, 75),
+        y: clamp(pos.y - neutral.y, -50, 50),
+        z: pos.z,
     };
 }

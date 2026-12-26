@@ -1,5 +1,5 @@
 import * as T from './vendor/three/three.module.min.js';
-import { project, windowShape } from './view.js';
+import { estimateViewportCm, project } from './view.js';
 
 const vertexShader = `
 varying vec2 vUv;
@@ -31,6 +31,7 @@ varying vec2 vUv;
 uniform sampler2D depth;
 uniform mat4 inverseProjection;
 uniform vec2 focal;
+uniform float maxDepth;
 vec3 positionAt(vec2 uv) {
     float z = texture2D(depth, uv).x;
     vec4 v = inverseProjection * vec4(uv * 2. - 1., z * 2. - 1., 1.);
@@ -40,7 +41,7 @@ void main() {
     vec3 p = positionAt(vUv);
     vec3 normal = normalize(cross(dFdx(p), dFdy(p)));
     float shade = 0.;
-    if (p.z > -32.) {
+    if (p.z > -maxDepth) {
         float phase = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711, .00584)))) * 6.283;
         vec2 dir = vec2(cos(phase), sin(phase));
         vec2 radius = .52 * focal / -p.z;
@@ -102,7 +103,7 @@ export class WindowRenderer {
         this.main = new T.WebGLRenderTarget(1, 1, { type, depthTexture: new T.DepthTexture(1, 1) });
         this.ao = new T.WebGLRenderTarget(1, 1, { depthBuffer: false });
         this.obscure = pass(occlusion, { depth: this.main.depthTexture,
-            inverseProjection: this.camera.projectionMatrixInverse, focal: new T.Vector2() });
+            inverseProjection: this.camera.projectionMatrixInverse, focal: new T.Vector2(), maxDepth: 40 });
         this.reflection = new T.WebGLRenderTarget(1, 1, {
             type, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter,
         });
@@ -121,7 +122,12 @@ export class WindowRenderer {
     resize(quality = 1) {
         const { clientWidth: w, clientHeight: h } = this.screen.domElement;
         if (!w || !h) return;
-        this.shape = windowShape(w / h);
+        this.viewport = estimateViewportCm(w, h, {
+            screenW: window.screen.width,
+            screenH: window.screen.height,
+            dpr: window.devicePixelRatio || 1,
+            coarse: matchMedia('(pointer: coarse)').matches,
+        });
         const scale = quality * Math.min(window.devicePixelRatio, 2, Math.sqrt(3200000 / (w * h)));
         const width = Math.ceil(w * scale), height = Math.ceil(h * scale);
         this.screen.setSize(width, height, false);
@@ -134,11 +140,17 @@ export class WindowRenderer {
         this.levels.forEach((rt, i) => rt.setSize(Math.ceil(width / (2 << i)), Math.ceil(height / (2 << i))));
     }
 
-    draw(scene, eye, time, weather, calibration) {
+    draw(scene, eyeCm, time, weather) {
         const { camera, mirror, screen, main, reflection, quad, flat } = this;
-        project(camera, this.shape, eye, scene, calibration);
+        project(camera, this.viewport, eyeCm, scene);
+        const p = camera.projectionMatrix.elements;
+        const shape = {
+            width: 2 / p[0],
+            height: 2 / p[5],
+            narrow: this.viewport.narrow,
+        };
         scene.prepare?.(screen);
-        scene.update?.({ time, weather, shape: this.shape, pixels: main.height, camera });
+        scene.update?.({ time, weather, shape, pixels: main.height, camera });
         if (scene.floor) {
             // Reflect the eye and the asymmetric frustum in the plane y = 0.
             // The floor shader flips the image vertically and perturbs it.
@@ -160,8 +172,8 @@ export class WindowRenderer {
         this.compose.uniforms.scatter.value = !!shafts;
         this.compose.uniforms.shafts.value = shafts ?? null;
         if (this.compose.uniforms.shaded.value) {
-            const p = camera.projectionMatrix.elements;
             this.obscure.uniforms.focal.value.set(p[0], p[5]);
+            this.obscure.uniforms.maxDepth.value = camera.near + 32;
             screen.setRenderTarget(this.ao);
             quad.material = this.obscure;
             screen.render(quad, flat);

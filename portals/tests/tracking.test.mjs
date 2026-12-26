@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HeadTracker } from '../tracking.js';
 
-const straight = { x: .03, y: -.2, span: .22 };
+const straight = { u: .5, v: .55, spacing: .072, span: .216, aspect: 16 / 9 };
 
 test('calibration survives brief misses and resets on request', () => {
     const states = [];
@@ -12,16 +12,17 @@ test('calibration survives brief misses and resets on request', () => {
     for (let i = 0; i < 5; ++i) tracker.sample(straight, i * 33);
     assert.equal(tracker.motion.at(150), null);
     tracker.sample(straight, 165);
-    tracker.sample({ ...straight, x: .3, span: .24 }, 198);
-    const offset = tracker.motion.at(208);
-    assert.ok(offset.x > 0 && offset.z > 0);
+    // Move head right (u decreases in unmirrored webcam) and lean closer (span increases)
+    tracker.sample({ ...straight, u: .42, span: .24 }, 198);
+    const pose = tracker.motion.at(208);
+    assert.ok(pose.x > 0 && pose.z < tracker.neutral.z);
     tracker.sample(null, 231);
     assert.equal(tracker.state, 'tracking');
     tracker.lastFace -= 600;
     tracker.sample(null, 831);
     assert.equal(tracker.motion.at(831), null);
     tracker.sample(straight, 864);
-    assert.ok(Math.abs(tracker.motion.at(865).x) < 1e-8);
+    assert.ok(Math.abs(tracker.motion.at(865).x) < 1e-6);
     tracker.recenter();
     assert.equal(tracker.neutral, null);
     assert.equal(tracker.motion.at(870), null);

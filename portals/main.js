@@ -1,5 +1,5 @@
 import { WindowRenderer } from './renderer.js';
-import { clamp } from './view.js';
+import { clamp, defaultDistanceCm } from './view.js';
 import { HeadTracker } from './tracking.js';
 import { Ambience } from './ambience.js';
 import { loadScene, makePicker, trimScenes } from './gallery.js';
@@ -9,13 +9,17 @@ const $ = id => document.getElementById(id);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const touch = matchMedia('(pointer: coarse)').matches;
 const manualHint = touch ? 'Drag to look around' : 'Move your cursor to look around';
-const eye = { x: 0, y: 0, z: 0 };
+const eye = { x: 0, y: 0, z: 60 };
 let target = { ...eye };
-let renderer, scene, current, requested, statusTimer, metrics, calibration;
+let renderer, scene, current, requested, statusTimer, metrics;
 let time = 0, last = 0, dirty = true;
 let quality = 1, slowFrames = 0, frames = 0;
 $('animate').checked = !reduced;
 $('hint').textContent = manualHint;
+
+function restDistance() {
+    return renderer?.viewport ? defaultDistanceCm(renderer.viewport) : 60;
+}
 
 function notice(message, duration = 4100) {
     clearTimeout(statusTimer);
@@ -33,7 +37,7 @@ function toggle(button, enabled, label, key) {
 const tracker = new HeadTracker((state, error) => {
     metrics = null;
     $('stats').hidden = true;
-    if (state === 'requesting') target = { x: 0, y: 0, z: 0 };
+    if (state === 'requesting') target = { x: 0, y: 0, z: restDistance() };
     const starting = state === 'requesting' || state === 'starting';
     const active = state !== 'off';
     const label = starting ? 'Cancel' : active ? 'Camera on' : 'Enable camera';
@@ -43,9 +47,10 @@ const tracker = new HeadTracker((state, error) => {
     $('hint').textContent = active ? 'Move your head to look around' : manualHint;
     if (state === 'requesting') notice('Allow camera access to look around. Video stays on this device.', 0);
     if (state === 'starting') notice('Starting head tracking…', 0);
-    if (state === 'finding') notice(tracker.neutral ? 'Move back into view of the camera.' : 'Face the camera to center your view.', 0);
-    if (state === 'tracking') notice('Tracking on. Lean sideways, forward or back.', 3100);
+    if (state === 'finding') notice(tracker.neutral ? 'Move back into view of the camera.' : 'Face the screen to lock your view.', 0);
+    if (state === 'tracking') notice('Tracking on. Lean sideways, up, down or closer.', 2800);
     if (!active) notice(error || '');
+    revealControls();
 });
 
 // Report detector round trips separately from render throughput. Neither is a
@@ -66,37 +71,22 @@ function updateStats(now, drawing) {
 
 $('camera').onclick = () => tracker.session ? tracker.stop() : tracker.start();
 function reset() {
-    target = { x: 0, y: 0, z: 0 };
+    target = { x: 0, y: 0, z: restDistance() };
     if (tracker.session) tracker.recenter();
 }
 $('center').onclick = () => {
     reset();
     $('panel').hidePopover();
 };
-$('sensitivity').oninput = () => { $('level').value = $('sensitivity').value + '%'; };
 $('weather').onchange = () => { dirty = true; };
-function measure() {
-    $('measurements').hidden = !$('match').checked;
-    const inputs = [...$('measurements').querySelectorAll('input')];
-    if (!$('match').checked) calibration = null;
-    else if (inputs.every(input => input.validity.valid)) {
-        calibration = Object.fromEntries(inputs.map(input => [input.id, input.valueAsNumber]));
-    }
-    dirty = true;
-}
-$('match').onchange = measure;
-$('measurements').oninput = measure;
-$('measurements').onchange = ({ target }) => {
-    if (!target.validity.valid) {
-        target.value = calibration?.[target.id] ?? target.defaultValue;
-        measure();
-    }
-};
 
 const fingers = new Map();
 let pinch;
 function pointer(event) {
     if (tracker.session || $('panel').matches(':popover-open')) return;
+    const vp = renderer?.viewport;
+    const spanX = (vp?.width ?? 34) * .65;
+    const spanY = (vp?.height ?? 21) * .65;
     if (event.pointerType === 'touch') {
         if (!fingers.has(event.pointerId)) return;
         fingers.set(event.pointerId, event);
@@ -104,12 +94,12 @@ function pointer(event) {
             const [a, b] = fingers.values();
             const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
             pinch ??= { distance, z: target.z };
-            target.z = clamp(pinch.z + (distance - pinch.distance) / 140, -1, 1);
+            target.z = clamp(pinch.z - (distance - pinch.distance) * .18, 28, 110);
             return;
         }
     }
-    target.x = (2 * event.clientX / innerWidth - 1) * .95;
-    target.y = (1 - 2 * event.clientY / innerHeight) * .83;
+    target.x = (2 * event.clientX / innerWidth - 1) * spanX;
+    target.y = (1 - 2 * event.clientY / innerHeight) * spanY;
 }
 const view = $('view');
 view.onpointerdown = event => {
@@ -125,7 +115,9 @@ view.onpointerup = view.onpointercancel = event => {
     pinch = null;
 };
 view.onwheel = event => {
-    if (!tracker.session && !event.ctrlKey) target.z = clamp(target.z - event.deltaY * .0025, -1, 1);
+    if (!tracker.session && !event.ctrlKey) {
+        target.z = clamp(target.z + event.deltaY * .08, 28, 110);
+    }
 };
 view.ondblclick = reset;
 document.addEventListener('mouseleave', () => {
@@ -137,8 +129,9 @@ let idle, hideInWindow = false;
 function revealControls() {
     clearTimeout(idle);
     document.body.classList.remove('immersive');
-    if ((document.fullscreenElement || hideInWindow) && !$('panel').matches(':popover-open')) {
-        idle = setTimeout(() => document.body.classList.add('immersive'), 3400);
+    const shouldHide = document.fullscreenElement || hideInWindow || tracker.state === 'tracking';
+    if (shouldHide && !$('panel').matches(':popover-open')) {
+        idle = setTimeout(() => document.body.classList.add('immersive'), 2800);
     }
 }
 for (const event of ['pointermove', 'pointerdown', 'keydown']) {
@@ -187,7 +180,7 @@ function caption(item) {
 }
 
 function draw() {
-    renderer.draw(scene, eye, time, $('weather').checked, calibration);
+    renderer.draw(scene, eye, time, $('weather').checked);
     dirty = false;
 }
 
@@ -214,7 +207,7 @@ async function select(item) {
             canvas.getContext('2d').drawImage(view, 0, 0);
             canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 540, easing: 'ease-in-out' });
         }
-        renderer.draw(next, eye, 0, $('weather').checked, calibration);
+        renderer.draw(next, eye, 0, $('weather').checked);
         scene = next;
         frames = slowFrames = 0;
         time = 0;
@@ -243,13 +236,14 @@ document.addEventListener('keydown', event => {
     }
     if (tracker.session) return;
     const change = {
-        arrowleft: ['x', -.12], arrowright: ['x', .12], arrowup: ['y', .12], arrowdown: ['y', -.12],
-        '+': ['z', .12], '=': ['z', .12], '-': ['z', -.12],
+        arrowleft: ['x', -4], arrowright: ['x', 4], arrowup: ['y', 3], arrowdown: ['y', -3],
+        '+': ['z', -5], '=': ['z', -5], '-': ['z', 5],
     }[key];
     if (change) {
         event.preventDefault();
         const [axis, delta] = change;
-        target[axis] = clamp(target[axis] + delta, -1, 1);
+        const limit = axis === 'z' ? [28, 110] : axis === 'y' ? [-25, 25] : [-35, 35];
+        target[axis] = clamp(target[axis] + delta, limit[0], limit[1]);
     }
 });
 
@@ -276,12 +270,11 @@ function frame(now) {
             frames = slowFrames = 0;
         }
     }
-    const sensitivity = $('sensitivity').valueAsNumber / 100;
     const response = tracked ? 1 : 1 - Math.exp(-dt * (tracker.session ? 19 : 26));
+    const source = tracked ?? target;
     for (const axis of ['x', 'y', 'z']) {
-        const goal = clamp((tracked ?? target)[axis] * sensitivity, -1.15, 1.15);
-        const diff = goal - eye[axis];
-        if (Math.abs(diff) > .0001) {
+        const diff = source[axis] - eye[axis];
+        if (Math.abs(diff) > .005) {
             eye[axis] += diff * response;
             dirty = true;
         }
@@ -293,6 +286,7 @@ addEventListener('resize', () => {
     quality = 1;
     frames = slowFrames = 0;
     renderer?.resize();
+    if (!tracker.session) target.z = restDistance();
     dirty = true;
 });
 view.addEventListener('webglcontextlost', () => {
@@ -314,6 +308,7 @@ addEventListener('pagehide', () => {
 
 try {
     renderer = new WindowRenderer(view);
+    eye.z = target.z = restDistance();
     requestAnimationFrame(frame);
 } catch (error) {
     console.warn(error);

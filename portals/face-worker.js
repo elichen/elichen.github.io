@@ -5,12 +5,22 @@ let model;
 async function load() {
     const root = new URL('./vendor/vision', import.meta.url).href;
     const files = await FilesetResolver.forVisionTasks(root, true);
-    model = await FaceLandmarker.createFromOptions(files, {
-        baseOptions: { modelAssetPath: root + '/face_landmarker.task', delegate: 'CPU' },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-    });
-    postMessage({ ready: true });
+    let delegate = 'GPU';
+    try {
+        model = await FaceLandmarker.createFromOptions(files, {
+            baseOptions: { modelAssetPath: root + '/face_landmarker.task', delegate },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+        });
+    } catch {
+        delegate = 'CPU';
+        model = await FaceLandmarker.createFromOptions(files, {
+            baseOptions: { modelAssetPath: root + '/face_landmarker.task', delegate },
+            runningMode: 'VIDEO',
+            numFaces: 1,
+        });
+    }
+    postMessage({ ready: true, delegate });
 }
 
 onmessage = ({ data: { frame, time } }) => {

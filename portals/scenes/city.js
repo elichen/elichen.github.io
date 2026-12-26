@@ -50,8 +50,11 @@ export default async function city() {
     ];
 
     return {
-        world, floor, bloom: .49, elevation: 1.53, horizon: .594,
-        update({ time, weather, shape: { narrow, height }, pixels }) {
+        world, floor, bloom: .49, elevation: 1.53, horizon: .61, scale: 1.22,
+        update({ time, weather, shape: { narrow, height }, pixels, camera }) {
+            const zOff = Math.max(0, camera.position.z);
+            world.fog.near = 11 + zOff;
+            world.fog.far = 88 + zOff;
             sky.size.value = 1.05 + narrow * .34;
             sky.middle.value = .264 + narrow * .105;
             sign.position.x = 5.46 - 2.47 * narrow;

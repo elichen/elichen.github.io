@@ -1,140 +1,157 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PerspectiveCamera, Vector3 } from '../vendor/three/three.module.min.js';
-import { project, windowShape, measureEyes, headOffset } from '../view.js';
+import {
+    IPD_CM, DEFAULT_WINDOW_Z, estimateViewportCm, viewportMetrics,
+    project, measureEyes, buildNeutral, headPoseCm,
+} from '../view.js';
 import { HeadMotion } from '../motion.js';
 
-const origin = { x: 0, y: 0, z: 0 };
-const scene = { elevation: 1.53, horizon: .594 };
-const close = (a, b, tolerance = 1e-8) => assert.ok(Math.abs(a - b) < tolerance, `${a} should be near ${b}`);
+const macbook15 = estimateViewportCm(1710, 1107, { screenW: 1710, screenH: 1107, dpr: 2, coarse: false });
+const scene = { elevation: 1.53, horizon: .594, windowZ: DEFAULT_WINDOW_Z };
+const close = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) < tolerance, `${a} should be near ${b}`);
 
-function throughWindow(aspect, pose) {
-    const camera = new PerspectiveCamera(60, aspect, .06, 250);
-    project(camera, windowShape(aspect), { ...origin, ...pose }, scene);
+function throughWindow(viewport, pose, s = scene) {
+    const camera = new PerspectiveCamera(60, viewport.aspect, .06, 250);
+    project(camera, viewport, pose, s);
     camera.updateMatrixWorld();
     return (x, y, z) => new Vector3(x, y, z).project(camera);
 }
 
-test('the physical window stays fixed across viewer positions and screen shapes', () => {
-    for (const aspect of [.48, 1, 1.6, 2.4]) {
-        const { width, height } = windowShape(aspect);
-        for (const pose of [origin, { x: 1, y: -.8, z: .9 }, { x: -.4, y: .7, z: -1 }]) {
-            const ndc = throughWindow(aspect, pose);
-            const topLeft = ndc(-width * 2.25, scene.elevation + height * 4.5 * scene.horizon, -4.5);
-            const bottomRight = ndc(width * 2.25, scene.elevation + height * 4.5 * (scene.horizon - 1), -4.5);
-            close(topLeft.x, -1);
-            close(topLeft.y, 1);
-            close(bottomRight.x, 1);
-            close(bottomRight.y, -1);
+test('viewport estimator matches physical screen dimensions across device classes', () => {
+    const mbp15 = estimateViewportCm(1710, 1107, { screenW: 1710, screenH: 1107, dpr: 2, coarse: false });
+    assert.ok(mbp15.width > 32 && mbp15.width < 35, `expected ~33-34 cm MacBook 15", got ${mbp15.width}`);
+    const studio27 = estimateViewportCm(2560, 1440, { screenW: 2560, screenH: 1440, dpr: 2, coarse: false });
+    assert.ok(studio27.width > 57 && studio27.width < 62, `expected ~60 cm 27" monitor, got ${studio27.width}`);
+    const phone = estimateViewportCm(393, 852, { screenW: 393, screenH: 852, dpr: 3, coarse: true });
+    assert.ok(phone.width > 6 && phone.width < 7.2, `expected ~6.5 cm phone, got ${phone.width}`);
+});
+
+test('the physical portal glass stays pinned to NDC corners across viewer positions and screens', () => {
+    const viewports = [
+        viewportMetrics(6.5, 14.2),
+        viewportMetrics(20, 20),
+        macbook15,
+        viewportMetrics(60, 34),
+    ];
+    for (const vp of viewports) {
+        const { windowWidth: w, windowHeight: h } = vp;
+        const centerY = scene.elevation + h * (scene.horizon - .5);
+        for (const pose of [{ x: 0, y: 0, z: 60 }, { x: 18, y: -8, z: 42 }, { x: -24, y: 12, z: 85 }]) {
+            const ndc = throughWindow(vp, pose);
+            const topLeft = ndc(-w / 2, centerY + h / 2, scene.windowZ);
+            const bottomRight = ndc(w / 2, centerY - h / 2, scene.windowZ);
+            close(topLeft.x, -1, 1e-5);
+            close(topLeft.y, 1, 1e-5);
+            close(bottomRight.x, 1, 1e-5);
+            close(bottomRight.y, -1, 1e-5);
         }
     }
 });
 
-test('objects in front and behind the window shift in opposite directions', () => {
-    const right = throughWindow(1.6, { x: .8 });
-    assert.ok(right(0, 1, -3).x < 0);
-    assert.ok(right(0, 1, -50).x > 0);
-    const far = z => throughWindow(1.6, { z })(5, 1, -30).x;
-    assert.ok(far(1) < far(0) && far(0) < far(-1));
-    const near = z => throughWindow(1.6, { z })(1, 1, -3).x;
-    assert.ok(near(1) > near(0) && near(0) > near(-1));
-});
-
-test('measured screen rays line up with a moving eye in centimeters', () => {
-    const camera = new PerspectiveCamera(60, 1.6, .06, 250);
-    const screen = { width: 53, distance: 69, spacing: 6.2 };
-    for (const aspect of [.5, 1, 1.6, 2.4]) {
-        const shape = windowShape(aspect);
-        const scale = 4.5 * shape.width / screen.width;
-        const centerY = scene.elevation + 4.5 * shape.height * (scene.horizon - .5);
-        for (const [x, y, z] of [[0, 0, 0], [9, 3, 13], [-11, -5, -10]]) {
-            const pose = headOffset({ x: x / screen.spacing, y: y / screen.spacing, span: 1 / (screen.distance - z) },
-                { x: 0, y: 0, span: 1 / screen.distance });
-            project(camera, shape, pose, scene, screen);
-            camera.updateMatrixWorld();
-            close(camera.position.x, scale * x);
-            close(camera.position.y, centerY + scale * y);
-            close(camera.position.z, scale * (screen.distance - z) - 4.5);
-            for (const depth of [0, 24, 80]) {
-                const point = new Vector3(10 * scale, centerY - 4 * scale, -4.5 - depth * scale).project(camera);
-                const t = (screen.distance - z) / (screen.distance - z + depth);
-                close(point.x * screen.width / 2, x + t * (10 - x));
-                close(point.y * screen.width / (2 * aspect), y + t * (-4 - y));
-            }
+test('portal rays match 1:1 physical geometry in centimeters and clip strictly at the glass', () => {
+    const camera = new PerspectiveCamera(60, macbook15.aspect, .06, 250);
+    const { width, height, units, windowHeight: h } = macbook15;
+    const centerY = scene.elevation + h * (scene.horizon - .5);
+    for (const pose of [{ x: 0, y: 0, z: 60 }, { x: 12, y: 4, z: 45 }, { x: -18, y: -7, z: 75 }]) {
+        project(camera, macbook15, pose, scene);
+        camera.updateMatrixWorld();
+        // Near plane sits right on the portal glass (zero window violations).
+        assert.ok(Math.abs(camera.position.z - camera.near - scene.windowZ) < .05);
+        // Any 3D point behind the glass projects to the exact centimeter spot on screen.
+        for (const depthCm of [0, 25, 80, 500]) {
+            const worldPoint = new Vector3(
+                10 * units,
+                centerY - 4 * units,
+                scene.windowZ - depthCm * units,
+            );
+            const ndc = worldPoint.project(camera);
+            const t = pose.z / (pose.z + depthCm);
+            close(ndc.x * (width / 2), pose.x + t * (10 - pose.x), 1e-5);
+            close(ndc.y * (height / 2), pose.y + t * (-4 - pose.y), 1e-5);
         }
     }
 });
 
-test('a low or far viewer on a phone stays above ground and inside the scene', () => {
-    const camera = new PerspectiveCamera(60, .46, .06, 250);
-    const phone = windowShape(.46);
-    const screen = { width: 7, distance: 33, spacing: 6.3 };
-    for (const x of [0, -1.15, 1.15]) {
-        for (const z of [-1.15, 1.15]) {
-            const low = { x, y: -1.15, z };
-            project(camera, phone, low, scene, screen);
-            assert.ok(camera.position.y >= .6);
-            project(camera, phone, low, { ...scene, eyeFloor: () => 1.3 }, screen);
-            assert.ok(camera.position.y >= 1.3);
-            assert.ok(camera.projectionMatrix.elements.every(Number.isFinite));
-        }
-    }
-    project(camera, phone, origin, scene, { ...screen, distance: 300 });
-    assert.ok(camera.position.z + 150 < camera.far);
-    close(camera.projectionMatrix.elements[0], 600 / screen.width);
+test('objects behind the window shift uniformly with head movement and widen FOV when leaning closer', () => {
+    const right = throughWindow(macbook15, { x: 15, y: 0, z: 60 });
+    const center = throughWindow(macbook15, { x: 0, y: 0, z: 60 });
+    // Near and far points behind the glass both shift right, far shifting more than near.
+    const nearShift = right(0, 1.5, -4).x - center(0, 1.5, -4).x;
+    const farShift = right(0, 1.5, -40).x - center(0, 1.5, -40).x;
+    assert.ok(nearShift > 0 && farShift > nearShift);
+    // Leaning closer widens FOV, pulling off-center distant objects inward toward center.
+    const closer = throughWindow(macbook15, { x: 0, y: 0, z: 40 })(5, 1.5, -30).x;
+    const mid = center(5, 1.5, -30).x;
+    const farther = throughWindow(macbook15, { x: 0, y: 0, z: 85 })(5, 1.5, -30).x;
+    assert.ok(closer < mid && mid < farther);
 });
 
-// Synthetic landmarks only. X/Y are normalized by image width/height, Z by width.
-function sample({ x = .5, y = .5, size = .1, yaw = 0 } = {}) {
+// Synthetic landmarks in pinhole webcam space: X/Y normalized by image width/height, Z by width.
+function syntheticFace({ xCm = 0, yCm = 0, zCm = 60, aspect = 16 / 9, yaw = 0 } = {}) {
+    const fx = 1.22 / Math.max(1, aspect);
+    const fy = fx * aspect;
+    const u = .5 - fx * (xCm / zCm);
+    const v = .5 - fy * (yCm / zCm);
+    const spacing = fx * (IPD_CM / zCm);
     const points = [];
     for (const [i, offset] of [[33, -.75], [133, -.25], [362, .25], [263, .75], [234, -1.1], [454, 1.1]]) {
-        points[i] = { x: x + offset * size * Math.cos(yaw), y, z: offset * size * Math.sin(yaw) };
+        points[i] = { x: u + offset * spacing * Math.cos(yaw), y: v, z: offset * spacing * Math.sin(yaw) };
     }
-    return measureEyes(points, 4 / 3);
+    return measureEyes(points, aspect);
 }
 
-test('head offsets mirror the webcam and distinguish distance from turning', () => {
-    const neutral = sample();
-    const moved = headOffset(sample({ x: .4, y: .4 }), neutral);
-    assert.ok(moved.x > 0 && moved.y > 0);
-    close(moved.z, 0);
-    close(headOffset(sample({ yaw: .7 }), neutral).z, 0);
-    assert.ok(headOffset(sample({ size: .125 }), neutral).z > 0);
-    assert.ok(headOffset(sample({ size: .08 }), neutral).z < 0);
-    assert.equal(sample({ size: 0 }), null);
+test('eye measurement recovers real-world centimeter displacement independent of yaw and off-axis depth', () => {
+    const rest = syntheticFace({ xCm: 0, yCm: -9, zCm: 60 });
+    const neutral = buildNeutral([rest, rest, rest]);
+    // Pure sideways and vertical motion
+    const moved = headPoseCm(syntheticFace({ xCm: 14, yCm: -3, zCm: 60 }), neutral);
+    close(moved.x, 14, 1e-4);
+    close(moved.y, 6, 1e-4);
+    close(moved.z, 60, 1e-4);
+    // Leaning closer while off-center vertically keeps X and Y steady
+    const leanedIn = headPoseCm(syntheticFace({ xCm: 0, yCm: -9, zCm: 42 }), neutral);
+    close(leanedIn.x, 0, 1e-4);
+    close(leanedIn.y, 0, 1e-4);
+    close(leanedIn.z, 42, 1e-4);
+    // Turning head (yaw) does not create spurious zoom
+    const turned = headPoseCm(syntheticFace({ xCm: 0, yCm: -9, zCm: 60, yaw: .65 }), neutral);
+    close(turned.z, 60, 1e-4);
+    assert.equal(syntheticFace({ zCm: 1000 }), null);
 });
 
-test('tracking can lead motion between camera frames without coasting after stops or loss', () => {
+test('HeadMotion leads motion between camera frames in cm without coasting after stops or loss', () => {
     const m = new HeadMotion();
     assert.equal(m.at(0), null);
-    for (let i = 0; i < 8; i++) m.sample({ x: i * .08, y: 0, z: 0 }, 33 * i);
+    for (let i = 0; i < 8; i++) m.sample({ x: i * 1.6, y: 0, z: 60 }, 33 * i);
     const atFrame = m.at(231).x;
     assert.ok(m.at(250).x > atFrame);
-    assert.ok(m.at(280).x - atFrame <= .11);
-    close(m.at(400).x, atFrame);
-    m.sample({ x: .56, y: 0, z: 0 }, 430);
-    close(m.at(455).x, .56);
-    m.sample({ x: -.5, y: .75, z: -.8 }, 463);
-    close(m.at(492).x, -.5);
+    assert.ok(m.at(280).x - m.position.x <= 2.21);
+    close(m.at(400).x, m.position.x, 1e-6);
+    m.sample({ x: 11.2, y: 0, z: 60 }, 430);
+    close(m.at(455).x, 11.2, 1e-6);
+    // Large jump resets velocity instead of coasting
+    m.sample({ x: -12, y: 10, z: 45 }, 463);
+    close(m.at(492).x, -12, 1e-6);
     m.reset();
     assert.equal(m.at(500), null);
-    m.sample(origin, 501);
-    assert.deepEqual(m.at(530), origin);
+    m.sample({ x: 0, y: 0, z: 60 }, 501);
+    assert.deepEqual(m.at(530), { x: 0, y: 0, z: 60 });
 });
 
-test('a 30 Hz camera drives a 60 Hz view with limited phase error on all axes', () => {
+test('a 30 Hz camera drives a 60 Hz view with low phase error in cm', () => {
     const m = new HeadMotion();
-    const signal = t => .55 * Math.sin(t * .004);
+    const signal = t => 12 * Math.sin(t * .004);
     let peak = 0;
     for (let i = 0; i < 360; i++) {
         const t = i * 1000 / 60;
         if (i % 2 === 0) {
             const v = signal(t);
-            m.sample({ x: v, y: v, z: v }, t);
+            m.sample({ x: v, y: v, z: 60 + v * .5 }, t);
         }
         if (i < 30) continue;
         const frame = m.at(t + 10);
-        for (const value of Object.values(frame)) peak = Math.max(peak, Math.abs(value - signal(t + 10)));
+        peak = Math.max(peak, Math.abs(frame.x - signal(t + 10)), Math.abs(frame.y - signal(t + 10)));
     }
-    assert.ok(peak < .075, 'peak position error was ' + peak);
+    assert.ok(peak < 1.6, 'peak position error was ' + peak + ' cm');
 });

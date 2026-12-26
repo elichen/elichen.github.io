@@ -1,4 +1,4 @@
-import { headOffset } from './view.js';
+import { buildNeutral, headPoseCm } from './view.js';
 import { HeadMotion } from './motion.js';
 
 const cameraErrors = {
@@ -33,8 +33,10 @@ export class HeadTracker {
         const session = this.session = { processed: 0, processingTime: 0 };
         this.setState('requesting');
         try {
+            // Request native 16:9 widescreen so laptop webcams keep their full
+            // horizontal FOV instead of cropping 25% off the sides for 4:3.
             const stream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+                video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 60 } },
                 audio: false,
             });
             if (session !== this.session) {
@@ -57,6 +59,7 @@ export class HeadTracker {
                     console.error('Head tracking', data.error);
                     fail('Head tracking couldn’t start. Try reloading in a recent browser.');
                 } else if (data.ready) {
+                    session.delegate = data.delegate;
                     this.recenter();
                     this.readCamera(session, track).catch(() => fail('Couldn’t read the camera. Try another browser.'));
                 } else {
@@ -156,12 +159,11 @@ export class HeadTracker {
         if (!this.neutral) {
             this.samples.push(eyes);
             if (this.samples.length < 6) return;
-            const mean = k => this.samples.reduce((sum, s) => sum + s[k], 0) / this.samples.length;
-            this.neutral = { x: mean('x'), y: mean('y'), span: mean('span') };
+            this.neutral = buildNeutral(this.samples);
             this.samples.length = 0;
         }
         this.setState('tracking');
-        this.motion.sample(headOffset(eyes, this.neutral), time);
+        this.motion.sample(headPoseCm(eyes, this.neutral), time);
     }
 
     stop(message) {
