@@ -83,7 +83,7 @@ export function makePicker(scenes, select, reducedMotion) {
     }
     prev.onclick = () => step(-1);
     next.onclick = () => step(1);
-    prev.hidden = next.hidden = scenes.length <= 2;
+    prev.hidden = next.hidden = scenes.length <= 3;
     nav.parentElement.hidden = scenes.length === 1;
 
     function show(item) {
@@ -92,10 +92,16 @@ export function makePicker(scenes, select, reducedMotion) {
         buttons.forEach((button, i) => button.setAttribute('aria-pressed', i === index));
         buttons[index].scrollIntoView({ block: 'nearest', inline: 'center', behavior: reducedMotion ? 'instant' : 'smooth' });
     }
+    function loading(item) {
+        buttons.forEach((button, i) => {
+            if (scenes[i] === item) button.setAttribute('aria-busy', 'true');
+            else button.removeAttribute('aria-busy');
+        });
+    }
     function shortcut(key) {
         if (/^[1-9]$/.test(key)) buttons[Number(key) - 1]?.click();
         if (key === '[') step(-1);
         if (key === ']') step(1);
     }
-    return { show, shortcut };
+    return { show, loading, shortcut };
 }

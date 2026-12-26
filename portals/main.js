@@ -11,7 +11,7 @@ const touch = matchMedia('(pointer: coarse)').matches;
 const manualHint = touch ? 'Drag to look around' : 'Move your cursor to look around';
 const eye = { x: 0, y: 0, z: 0 };
 let target = { ...eye };
-let renderer, scene, current, requested, statusTimer, metrics;
+let renderer, scene, current, requested, statusTimer, metrics, calibration;
 let time = 0, last = 0, dirty = true;
 let quality = 1, slowFrames = 0, frames = 0;
 $('animate').checked = !reduced;
@@ -75,6 +75,23 @@ $('center').onclick = () => {
 };
 $('sensitivity').oninput = () => { $('level').value = $('sensitivity').value + '%'; };
 $('weather').onchange = () => { dirty = true; };
+function measure() {
+    $('measurements').hidden = !$('match').checked;
+    const inputs = [...$('measurements').querySelectorAll('input')];
+    if (!$('match').checked) calibration = null;
+    else if (inputs.every(input => input.validity.valid)) {
+        calibration = Object.fromEntries(inputs.map(input => [input.id, input.valueAsNumber]));
+    }
+    dirty = true;
+}
+$('match').onchange = measure;
+$('measurements').oninput = measure;
+$('measurements').onchange = ({ target }) => {
+    if (!target.validity.valid) {
+        target.value = calibration?.[target.id] ?? target.defaultValue;
+        measure();
+    }
+};
 
 const fingers = new Map();
 let pinch;
@@ -170,12 +187,13 @@ function caption(item) {
 }
 
 function draw() {
-    renderer.draw(scene, eye, time, $('weather').checked);
+    renderer.draw(scene, eye, time, $('weather').checked, calibration);
     dirty = false;
 }
 
 async function select(item) {
     requested = item;
+    picker.loading(renderer && current !== item ? item : null);
     if (current === item) return;
     if (!renderer || !scene) {
         $('stage').style.backgroundImage = 'url("' + item.preview + '")';
@@ -196,7 +214,7 @@ async function select(item) {
             canvas.getContext('2d').drawImage(view, 0, 0);
             canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 540, easing: 'ease-in-out' });
         }
-        renderer.draw(next, eye, 0, $('weather').checked);
+        renderer.draw(next, eye, 0, $('weather').checked, calibration);
         scene = next;
         frames = slowFrames = 0;
         time = 0;
@@ -205,6 +223,7 @@ async function select(item) {
         console.error(error);
         if (requested === item) notice('This scene couldn’t load. Select it again to retry.');
     } finally {
+        if (requested === item) picker.loading(null);
         trimScenes(current, requested);
     }
 }

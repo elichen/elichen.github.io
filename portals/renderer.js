@@ -58,9 +58,9 @@ void main() {
 const composite = `
 varying vec2 vUv;
 uniform sampler2D source, glow0, glow1, glow2, glow3, glow4;
-uniform sampler2D contact;
+uniform sampler2D contact, shafts;
 uniform vec2 pixel;
-uniform bool shaded;
+uniform bool shaded, scatter;
 uniform float bloom;
 void main() {
     vec3 c = texture2D(source, vUv).rgb;
@@ -74,6 +74,7 @@ void main() {
                + texture2D(glow2, vUv).rgb * .24 + texture2D(glow3, vUv).rgb * .28
                + texture2D(glow4, vUv).rgb * .34;
     c += light * bloom;
+    if (scatter) c += texture2D(shafts, vUv).rgb;
     // Soft shoulder for bright lights, leaving the shadows intact.
     vec3 high = max(c - .66, 0.);
     c = min(c, .66) + .34 * high / (.34 + high);
@@ -110,7 +111,7 @@ export class WindowRenderer {
         const textures = {};
         this.levels.forEach((target, i) => { textures['glow' + i] = target.texture; });
         this.compose = pass(composite, { source: this.main.texture, bloom: .6, ...textures,
-            contact: this.ao.texture, shaded: true, pixel: new T.Vector2() });
+            contact: this.ao.texture, shaded: true, pixel: new T.Vector2(), shafts: null, scatter: false });
         this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), this.reduce);
         this.quad.frustumCulled = false;
         this.flat = new T.Camera();
@@ -133,9 +134,10 @@ export class WindowRenderer {
         this.levels.forEach((rt, i) => rt.setSize(Math.ceil(width / (2 << i)), Math.ceil(height / (2 << i))));
     }
 
-    draw(scene, eye, time, weather) {
+    draw(scene, eye, time, weather, calibration) {
         const { camera, mirror, screen, main, reflection, quad, flat } = this;
-        project(camera, this.shape, eye, scene);
+        project(camera, this.shape, eye, scene, calibration);
+        scene.prepare?.(screen);
         scene.update?.({ time, weather, shape: this.shape, pixels: main.height, camera });
         if (scene.floor) {
             // Reflect the eye and the asymmetric frustum in the plane y = 0.
@@ -154,6 +156,9 @@ export class WindowRenderer {
         screen.setRenderTarget(main);
         screen.render(scene.world, camera);
 
+        const shafts = scene.scatter?.({ screen, main, camera, quad, flat });
+        this.compose.uniforms.scatter.value = !!shafts;
+        this.compose.uniforms.shafts.value = shafts ?? null;
         if (this.compose.uniforms.shaded.value) {
             const p = camera.projectionMatrix.elements;
             this.obscure.uniforms.focal.value.set(p[0], p[5]);

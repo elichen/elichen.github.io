@@ -51,6 +51,13 @@
             <input type="range" id="sensitivity" min="25" max="160" value="100" step="5">
             <label class="row">Ambient motion<input id="animate" type="checkbox" role="switch" checked></label>
             <label class="row" id="weather-row"><span id="weather-label">Weather</span><input id="weather" type="checkbox" role="switch" checked></label>
+            <label class="row">Match my screen<input id="match" type="checkbox" role="switch" aria-controls="measurements"></label>
+            <div id="measurements" hidden>
+                <p>Measure the width of the visible scene and your distance from the screen. Recenter at that distance.</p>
+                <label class="row">View width <span><input type="number" id="width" min="5" max="200" step="any" value="34" inputmode="decimal" required> cm</span></label>
+                <label class="row">Eye distance <span><input type="number" id="distance" min="15" max="300" step="any" value="60" inputmode="decimal" required> cm</span></label>
+                <label class="row">Pupil spacing <span><input type="number" id="spacing" min="4" max="9" step="any" value="6.3" inputmode="decimal" required> cm</span></label>
+            </div>
             <button id="center" title="Recenter view (R)">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M2 12h3m14 0h3M12 2v3m0 14v3"/></svg>
                 Recenter view

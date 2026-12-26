@@ -40,6 +40,50 @@ test('objects in front and behind the window shift in opposite directions', () =
     assert.ok(near(1) > near(0) && near(0) > near(-1));
 });
 
+test('measured screen rays line up with a moving eye in centimeters', () => {
+    const camera = new PerspectiveCamera(60, 1.6, .06, 250);
+    const screen = { width: 53, distance: 69, spacing: 6.2 };
+    for (const aspect of [.5, 1, 1.6, 2.4]) {
+        const shape = windowShape(aspect);
+        const scale = 4.5 * shape.width / screen.width;
+        const centerY = scene.elevation + 4.5 * shape.height * (scene.horizon - .5);
+        for (const [x, y, z] of [[0, 0, 0], [9, 3, 13], [-11, -5, -10]]) {
+            const pose = headOffset({ x: x / screen.spacing, y: y / screen.spacing, span: 1 / (screen.distance - z) },
+                { x: 0, y: 0, span: 1 / screen.distance });
+            project(camera, shape, pose, scene, screen);
+            camera.updateMatrixWorld();
+            close(camera.position.x, scale * x);
+            close(camera.position.y, centerY + scale * y);
+            close(camera.position.z, scale * (screen.distance - z) - 4.5);
+            for (const depth of [0, 24, 80]) {
+                const point = new Vector3(10 * scale, centerY - 4 * scale, -4.5 - depth * scale).project(camera);
+                const t = (screen.distance - z) / (screen.distance - z + depth);
+                close(point.x * screen.width / 2, x + t * (10 - x));
+                close(point.y * screen.width / (2 * aspect), y + t * (-4 - y));
+            }
+        }
+    }
+});
+
+test('a low or far viewer on a phone stays above ground and inside the scene', () => {
+    const camera = new PerspectiveCamera(60, .46, .06, 250);
+    const phone = windowShape(.46);
+    const screen = { width: 7, distance: 33, spacing: 6.3 };
+    for (const x of [0, -1.15, 1.15]) {
+        for (const z of [-1.15, 1.15]) {
+            const low = { x, y: -1.15, z };
+            project(camera, phone, low, scene, screen);
+            assert.ok(camera.position.y >= .6);
+            project(camera, phone, low, { ...scene, eyeFloor: () => 1.3 }, screen);
+            assert.ok(camera.position.y >= 1.3);
+            assert.ok(camera.projectionMatrix.elements.every(Number.isFinite));
+        }
+    }
+    project(camera, phone, origin, scene, { ...screen, distance: 300 });
+    assert.ok(camera.position.z + 150 < camera.far);
+    close(camera.projectionMatrix.elements[0], 600 / screen.width);
+});
+
 // Synthetic landmarks only. X/Y are normalized by image width/height, Z by width.
 function sample({ x = .5, y = .5, size = .1, yaw = 0 } = {}) {
     const points = [];

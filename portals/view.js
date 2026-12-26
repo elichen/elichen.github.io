@@ -2,6 +2,9 @@
 // fixed rectangular window in front of it. Moving the eye changes the four
 // slopes of the view frustum independently. Nothing on the window itself moves.
 const windowDistance = 4.5;
+// One unit of the normalized controller, in eye spacings (X/Y) and as a
+// fraction of the distance at recentering (Z). Shared by both projections.
+const travel = { x: 2.15, y: 1.35, z: .31 };
 export const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
 
 export function windowShape(aspect) {
@@ -10,13 +13,29 @@ export function windowShape(aspect) {
     return { height, width, narrow: clamp((1.6 - width) / 1.0, 0, 1) };
 }
 
-export function project(camera, shape, eye, { elevation = 1.6, horizon = .55 }) {
+export function project(camera, shape, eye, { elevation = 1.6, horizon = .55, eyeFloor }, calibration) {
     const d = windowDistance;
-    const h = shape.height * d;
-    const w = shape.width * d;
-    const x = eye.x * Math.min(w * .159, d * .26);
-    const y = eye.y * h * .148;
-    const z = -eye.z * d * .21;
+    let h = shape.height * d;
+    let w = shape.width * d;
+    let x = eye.x * Math.min(w * .159, d * .26);
+    let y = eye.y * h * .148;
+    let z = -eye.z * d * .21;
+    if (calibration) {
+        // Express the real eye and display in the same units as the virtual
+        // window. At rest the eyes line up with the middle of the display.
+        const { width, distance, spacing } = calibration;
+        // At unusually long distances, scale the rectangle and viewer
+        // together so the scenery stays inside the far clipping plane.
+        const units = Math.min(w / width, 44 / distance);
+        w = units * width;
+        h = w * shape.height / shape.width;
+        x = clamp(eye.x * travel.x * spacing * units, -3, 3);
+        y = h * (horizon - .5) + eye.y * travel.y * spacing * units;
+        // On a small screen a few centimeters can represent several meters
+        // in the scene. Keep the observer above the ground and near props.
+        y = clamp(y, (eyeFloor?.(x) ?? .62) - elevation, 2.2);
+        z = distance * (1 - eye.z * travel.z) * units - d;
+    }
     const scale = camera.near / (d + z);
     camera.position.set(x, elevation + y, z);
     camera.projectionMatrix.makePerspective(
@@ -50,8 +69,8 @@ export function measureEyes(points, aspect) {
 
 export function headOffset(eyes, neutral) {
     return {
-        x: (eyes.x - neutral.x) / 2.15,
-        y: (eyes.y - neutral.y) / 1.35,
-        z: (1 - neutral.span / eyes.span) / .31,
+        x: (eyes.x - neutral.x) / travel.x,
+        y: (eyes.y - neutral.y) / travel.y,
+        z: (1 - neutral.span / eyes.span) / travel.z,
     };
 }

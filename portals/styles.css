@@ -114,6 +114,8 @@ button[aria-pressed="false"] .on, button[aria-pressed="true"] .off { display: no
     margin: 0;
     width: min(312px, calc(100% - 2 * var(--x)));
     max-height: calc(100% - var(--size) - var(--y) - 38px - env(safe-area-inset-top));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 17px 22px 21px;
     background-color: rgba(7, 17, 27, .9);
     border-radius: 23px;
@@ -141,6 +143,20 @@ input:checked[type=checkbox] { background: var(--accent) }
 input:checked[type=checkbox]::before { transform: translateX(16px); background: #051323 }
 #center { margin: 14px 0; width: 100%; height: 42px; background: #ffffff0b }
 #panel p { font-size: 13px; line-height: 1.55; color: #d1dae8 }
+#measurements { padding: 7px 0 }
+#measurements p { margin-bottom: 9px }
+#measurements span { color: #c6d3dd; font-size: 13px }
+#measurements input {
+    border: var(--border);
+    border-radius: 8px;
+    background: #ffffff0b;
+    color: var(--accent);
+    font: 500 14px Plex, monospace;
+    width: 72px;
+    padding: 5px 8px;
+    margin-right: 3px;
+}
+#measurements input:invalid { border-color: #ff9982 }
 #stats { margin-top: 15px; border-top: var(--border); padding-top: 11px; font-size: 13px; line-height: 1.8 }
 #stats div { display: flex; justify-content: space-between; align-items: center }
 #stats span { font: 500 12px Plex, monospace; color: var(--accent) }
@@ -183,7 +199,8 @@ h1 {
 .picker { display: flex; align-items: center; pointer-events: auto; gap: 10px; max-width: 48%; flex: none; margin: -3px }
 .picker .round { width: 36px; height: 36px; flex: none; border-radius: 50% }
 nav {
-    gap: 17px;
+    --gap: 17px;
+    gap: var(--gap);
     padding: 7px;
     overflow-x: auto;
     scroll-padding: 7px;
@@ -219,6 +236,22 @@ nav button::after {
 nav img { width: 100%; height: 100%; display: block; border-radius: inherit; object-fit: cover; transition: opacity .2s }
 nav button[aria-pressed=true]::after { opacity: 1 }
 nav button[aria-pressed=false] img { opacity: .8 }
+nav:has(> button:nth-child(3):last-child) button { max-width: calc((100% - 2 * var(--gap)) / 3) }
+nav button[aria-busy=true] img { opacity: .42 }
+nav button[aria-busy=true]::before {
+    inset: 0;
+    margin: auto;
+    width: 17px;
+    height: 17px;
+    border: 2px solid #ffffff54;
+    border-top-color: white;
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (pointer: coarse) {
+    #measurements input { font-size: 16px }
+}
 @media (hover:hover) {
     .round:hover, #close:hover, #center:hover, #camera[aria-pressed=true]:hover { background-color: #ffffff30; border-color: #ffffff91 }
     #camera[aria-pressed=false]:hover { background-color: #dafaff }
@@ -235,7 +268,7 @@ nav button[aria-pressed=false] img { opacity: .8 }
     h1 { font-size: 43px; margin: 8px 0 11px -.045em }
     .hint { font-size: 13px; gap: 7px }
     .hint svg { width: 16px; height: 16px }
-    nav { gap: 13px }
+    nav { --gap: 13px }
     .picker { gap: 5px }
     .picker .round { width: 30px; height: 30px }
     nav button { width: 96px; border-radius: 9px }

@@ -19,4 +19,13 @@ export const scenes = [
         accent: '#ffcf85',
         load: () => import('./pole.js'),
     },
+    {
+        id: 'santa-cruz-redwoods',
+        name: 'Santa Cruz Redwoods',
+        preview: 'assets/redwoods-preview.webp',
+        audio: 'assets/redwoods.mp3',
+        weather: 'Drifting pollen',
+        accent: '#e0ee9f',
+        load: () => import('./redwoods.js'),
+    },
 ];
